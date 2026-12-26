@@ -1,4 +1,10 @@
 import type { ParticipantRole } from "../contracts";
+import { matchesRecording } from "../evaluation/annotations";
+import type { Annotations, RecordingMetadata } from "../evaluation/annotations";
+import { BenchmarkRun } from "../evaluation/metrics";
+import type { BenchmarkReport } from "../evaluation/metrics";
+import { DEFAULT_POSTURE } from "../recognition/posture";
+import type { PostureSettings } from "../recognition/posture";
 import { ParticipantTracker } from "../recognition/tracker";
 import type { TrackingFrame } from "../recognition/tracker";
 import { startProvider } from "../vision/browser-provider";
@@ -9,7 +15,7 @@ import { MediaSource, mediaError } from "./source";
 import type { MediaInput } from "./source";
 
 export interface LabState {
-  source: { kind: MediaInput["kind"]; name: string } | null;
+  source: { kind: MediaInput["kind"]; name: string; bytes: number } | null;
   phase: "idle" | "opening" | "loading" | "ready" | "error";
   error: string | null;
   retryable: boolean;
@@ -22,9 +28,32 @@ export interface LabState {
   time: number;
   duration: number;
   playing: boolean;
+  evaluation: boolean;
+  benchmarking: boolean;
+  reports: readonly BenchmarkReport[];
 }
 
-const NO_TRACKS: TrackingFrame = { participants: [], unassociated: [] };
+const NO_TRACKS: TrackingFrame = {
+  participants: [],
+  unassociated: [],
+  detectionTrackIds: [],
+};
+
+export function recordingMetadata(state: LabState): RecordingMetadata | null {
+  if (
+    state.source?.kind !== "video" ||
+    !state.width ||
+    !state.height ||
+    !state.duration
+  )
+    return null;
+  return {
+    bytes: state.source.bytes,
+    width: state.width,
+    height: state.height,
+    durationMs: Math.round(state.duration * 1000),
+  };
+}
 
 export function initialLabState(): LabState {
   return {
@@ -41,24 +70,34 @@ export function initialLabState(): LabState {
     time: 0,
     duration: 0,
     playing: false,
+    evaluation: false,
+    benchmarking: false,
+    reports: [],
   };
 }
 
 export const DEFAULT_SETTINGS: VisionSettings = {
   model: "lite",
   compute: "gpu",
+  detectionProfile: "balanced",
 };
 
 export class LabController {
   private readonly source: MediaSource;
   private readonly tracker = new ParticipantTracker();
   private settings = DEFAULT_SETTINGS;
+  private postureSettings = DEFAULT_POSTURE;
   private state = initialLabState();
   private generation = 0;
   private run: AbortController | null = null;
   private backend: ActiveProvider | null = null;
   private cancelFrame: (() => void) | null = null;
   private queueFrame: (() => void) | null = null;
+  private drainFrames: (() => void) | null = null;
+  private freshnessTimer: number | null = null;
+  private freshUntil = -Infinity;
+  private benchmark: { run: BenchmarkRun; startedAt: number | null } | null =
+    null;
   private resumeAfterSeek = false;
   private cpuRecovery = false;
   private disposed = false;
@@ -86,12 +125,14 @@ export class LabController {
   }
 
   async open(input: MediaInput) {
+    if (input.kind === "camera" && this.state.evaluation) return;
     this.stop();
     const generation = this.generation;
     this.patch({
       source: {
         kind: input.kind,
         name: input.kind === "camera" ? "Webcam" : input.file.name,
+        bytes: input.kind === "video" ? input.file.size : 0,
       },
       phase: "opening",
     });
@@ -109,13 +150,103 @@ export class LabController {
   }
 
   configure(settings: VisionSettings) {
+    if (this.benchmark) return;
     this.settings = settings;
     this.cpuRecovery = false;
-    if (this.hasFrame() && !this.video.seeking) {
+    if (!this.state.evaluation && this.hasFrame() && !this.video.seeking) {
       void this.startAnalysis(
         this.state.source?.kind === "video" && !this.video.paused,
       );
     }
+  }
+
+  configurePosture(settings: Readonly<PostureSettings>) {
+    if (this.benchmark) return;
+    this.postureSettings = { ...settings };
+    this.patch({
+      tracking: {
+        ...this.state.tracking,
+        participants: this.tracker.configurePosture(this.postureSettings),
+      },
+    });
+  }
+
+  setEvaluation(enabled: boolean) {
+    if (this.state.evaluation === enabled || this.benchmark) return;
+    if (enabled && this.state.source?.kind === "camera") this.stop();
+    this.video.pause();
+    this.cancelAnalysis();
+    this.patch({
+      evaluation: enabled,
+      error: null,
+      retryable: false,
+      backend: null,
+      tracking: NO_TRACKS,
+      detections: null,
+      metrics: emptyMetrics(),
+      phase: this.hasFrame()
+        ? "ready"
+        : this.state.source
+          ? this.state.phase
+          : "idle",
+    });
+    if (!enabled && this.hasFrame() && !this.video.seeking)
+      void this.startAnalysis(false);
+  }
+
+  captureAnnotationTime() {
+    if (
+      !this.state.evaluation ||
+      this.benchmark ||
+      !this.hasFrame() ||
+      this.video.seeking
+    )
+      return null;
+    this.video.pause();
+    return Math.round(this.video.currentTime * 1000);
+  }
+
+  runBenchmark(annotations: Annotations) {
+    const recording = recordingMetadata(this.state);
+    if (
+      !this.state.evaluation ||
+      this.benchmark ||
+      !recording ||
+      !annotations.checkpoints.length
+    )
+      return;
+    if (!matchesRecording(recording, annotations.recording)) {
+      this.patch({
+        error:
+          "Annotations do not match this recording's size, dimensions, and duration.",
+      });
+      return;
+    }
+    this.video.pause();
+    this.cancelAnalysis();
+    this.cpuRecovery = false;
+    this.benchmark = { run: new BenchmarkRun(annotations), startedAt: null };
+    this.patch({ benchmarking: true, error: null, retryable: false });
+    if (this.video.currentTime !== 0 || this.video.seeking)
+      this.video.currentTime = 0;
+    else void this.startAnalysis(true);
+  }
+
+  cancelBenchmark(error: string | null = null) {
+    if (!this.benchmark) return;
+    this.benchmark = null;
+    this.video.pause();
+    this.cancelAnalysis();
+    this.patch({
+      benchmarking: false,
+      phase: "ready",
+      tracking: NO_TRACKS,
+      backend: null,
+      detections: null,
+      metrics: emptyMetrics(),
+      error,
+      retryable: false,
+    });
   }
 
   retry() {
@@ -125,12 +256,18 @@ export class LabController {
   }
 
   async togglePlayback() {
-    if (this.state.source?.kind !== "video" || !this.hasFrame()) return;
+    if (
+      this.benchmark ||
+      this.state.source?.kind !== "video" ||
+      !this.hasFrame()
+    )
+      return;
     if (!this.video.paused) {
       this.video.pause();
     } else if (this.video.ended) {
-      this.resumeAfterSeek = true;
+      this.resumeAfterSeek = !this.state.evaluation;
       this.video.currentTime = 0;
+      if (this.state.evaluation) await this.playFile();
     } else {
       await this.playFile();
     }
@@ -139,6 +276,7 @@ export class LabController {
   seek(seconds: number) {
     if (
       this.state.source?.kind !== "video" ||
+      this.benchmark ||
       !Number.isFinite(this.video.duration)
     )
       return;
@@ -147,6 +285,7 @@ export class LabController {
   }
 
   assignRole(id: number, role: ParticipantRole | null) {
+    if (this.state.evaluation || performance.now() > this.freshUntil) return;
     this.patch({
       tracking: {
         ...this.state.tracking,
@@ -160,7 +299,8 @@ export class LabController {
     this.cancelAnalysis();
     this.resumeAfterSeek = false;
     this.cpuRecovery = false;
-    this.patch(initialLabState());
+    this.benchmark = null;
+    this.patch({ ...initialLabState(), evaluation: this.state.evaluation });
     this.source.close();
   }
 
@@ -192,7 +332,9 @@ export class LabController {
     const video = this.video;
     switch (event.type) {
       case "loadeddata":
-        if (this.state.phase === "opening")
+        if (this.state.evaluation && !this.benchmark)
+          this.patch({ phase: "ready" });
+        else if (this.state.phase === "opening")
           void this.startAnalysis(source.kind === "video");
         break;
       case "error":
@@ -203,6 +345,13 @@ export class LabController {
         );
         break;
       case "seeking":
+        if (this.state.evaluation) {
+          if (this.benchmark?.startedAt != null)
+            this.cancelBenchmark(
+              "Playback position changed. Start a new benchmark.",
+            );
+          break;
+        }
         if (source.kind === "video") {
           if (!video.paused) {
             this.resumeAfterSeek = true;
@@ -221,6 +370,10 @@ export class LabController {
         }
         break;
       case "seeked":
+        if (this.state.evaluation) {
+          if (this.benchmark && !this.run) void this.startAnalysis(true);
+          break;
+        }
         if (source.kind === "video") {
           const play = this.resumeAfterSeek;
           this.resumeAfterSeek = false;
@@ -234,6 +387,7 @@ export class LabController {
       case "ended":
         this.cancelFrame?.();
         this.cancelFrame = null;
+        if (event.type === "ended") this.drainFrames?.();
         break;
     }
     this.patch({
@@ -261,6 +415,12 @@ export class LabController {
         generation === this.generation &&
         !(error instanceof DOMException && error.name === "AbortError")
       ) {
+        if (this.benchmark) {
+          this.cancelBenchmark(
+            "The browser blocked playback. Start the benchmark again.",
+          );
+          return;
+        }
         this.patch({
           error: "Playback did not start. Press Play to try again.",
         });
@@ -282,6 +442,10 @@ export class LabController {
     this.cancelFrame?.();
     this.cancelFrame = null;
     this.queueFrame = null;
+    this.drainFrames = null;
+    if (this.freshnessTimer !== null) window.clearTimeout(this.freshnessTimer);
+    this.freshnessTimer = null;
+    this.freshUntil = -Infinity;
     this.run?.abort();
     this.run = null;
     this.backend?.provider.close();
@@ -328,6 +492,12 @@ export class LabController {
     } catch (error) {
       if (run.signal.aborted) return;
       console.error("Seizure Drill model startup failed", error);
+      if (this.benchmark) {
+        this.cancelBenchmark(
+          "MediaPipe could not start the benchmark. Run npm run models, then try again.",
+        );
+        return;
+      }
       this.patch({
         phase: "error",
         retryable: true,
@@ -344,6 +514,34 @@ export class LabController {
     let lastMediaTime = -1;
     let lastStart = -Infinity;
     let lastPresented: number | undefined;
+    const benchmark = this.benchmark;
+    if (benchmark) benchmark.startedAt = performance.now();
+
+    const finish = () => {
+      if (
+        busy ||
+        signal.aborted ||
+        !benchmark ||
+        this.benchmark !== benchmark ||
+        benchmark.startedAt === null
+      )
+        return;
+      const report = benchmark.run.finish(
+        this.settings,
+        this.postureSettings,
+        backend,
+        performance.now() - benchmark.startedAt,
+        performanceWindow.snapshot().skipped,
+      );
+      this.benchmark = null;
+      this.cancelAnalysis();
+      this.patch({
+        benchmarking: false,
+        reports: [...this.state.reports, report],
+        tracking: NO_TRACKS,
+      });
+    };
+    this.drainFrames = finish;
 
     const submit = (mediaTime: number, presented?: number) => {
       if (signal.aborted || video.seeking || !this.hasFrame()) return;
@@ -369,18 +567,33 @@ export class LabController {
         .infer(video, timestampMs)
         .then((result) => {
           if (signal.aborted) return;
-          const tracking = this.tracker.update({
+          const frame = {
             timestampMs,
             width,
             height,
             detections: result.detections,
-          });
+          };
+          const tracking = this.tracker.update(frame, video.currentTime * 1000);
           const end = performance.now();
           const metrics = performanceWindow.record(
             end,
             result.inferenceMs,
             end - now,
           );
+          benchmark?.run.record(frame, tracking, result.inferenceMs, end - now);
+          if (!benchmark) {
+            this.freshUntil = end + this.postureSettings.freshnessMs;
+            if (this.freshnessTimer !== null)
+              window.clearTimeout(this.freshnessTimer);
+            this.freshnessTimer = window.setTimeout(() => {
+              this.freshnessTimer = null;
+              if (!signal.aborted)
+                this.patch({
+                  tracking: this.tracker.invalidateFreshness(),
+                  detections: null,
+                });
+            }, this.postureSettings.freshnessMs);
+          }
           this.patch({
             tracking,
             metrics,
@@ -391,6 +604,12 @@ export class LabController {
         })
         .catch((error: unknown) => {
           if (signal.aborted) return;
+          if (benchmark) {
+            this.cancelBenchmark(
+              "Inference interrupted this pass. Retry the full recording or select CPU.",
+            );
+            return;
+          }
           if (backend.delegate === "GPU") {
             this.cpuRecovery = true;
             void this.startAnalysis(
@@ -412,6 +631,7 @@ export class LabController {
         })
         .finally(() => {
           busy = false;
+          if (video.ended) finish();
         });
     };
 

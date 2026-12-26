@@ -41,7 +41,7 @@ export class PerformanceWindow {
     this.samples = [];
   }
 
-  private snapshot(): Metrics {
+  snapshot(): Metrics {
     const first = this.samples[0];
     const last = this.samples.at(-1);
     const count = this.samples.length;

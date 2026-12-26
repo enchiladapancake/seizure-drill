@@ -10,6 +10,7 @@ export default tseslint.config(
       "public/models/**",
       "test-results/**",
       "playwright-report/**",
+      "private-evaluation/**",
     ],
   },
   eslint.configs.recommended,

@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from "react";
 import type { Landmark } from "../contracts";
+import type { ImagePoint } from "../evaluation/annotations";
 import type { TrackingFrame } from "../recognition/tracker";
 import { contain, visible } from "../recognition/geometry";
 
@@ -56,11 +57,13 @@ export function Overlay({
   width,
   height,
   settings,
+  markers,
 }: {
   tracking: TrackingFrame;
   width: number;
   height: number;
   settings: OverlaySettings;
+  markers?: readonly (ImagePoint & { label: string })[];
 }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const draw = useRef<() => void>(() => {});
@@ -84,11 +87,10 @@ export function Overlay({
       if (!ctx) return;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, clientWidth, clientHeight);
-      if (!width || !height || (!settings.skeleton && !settings.landmarks))
-        return;
+      if (!width || !height) return;
       const rect = contain(clientWidth, clientHeight, width, height);
-      const x = (point: Landmark) => rect.x + point.x * rect.width;
-      const y = (point: Landmark) => rect.y + point.y * rect.height;
+      const x = (point: ImagePoint) => rect.x + point.x * rect.width;
+      const y = (point: ImagePoint) => rect.y + point.y * rect.height;
 
       const drawPose = (
         points: readonly Landmark[],
@@ -143,16 +145,41 @@ export function Overlay({
         ctx.fillText(label, px + 7, py + 9.5);
       };
 
-      tracking.unassociated.forEach((points) =>
-        drawPose(points, "#c0c9c8", "Unassociated"),
-      );
-      for (const track of tracking.participants) {
-        if (track.landmarks)
-          drawPose(track.landmarks, trackColor(track.id), "Track " + track.id);
+      if (settings.skeleton || settings.landmarks) {
+        tracking.unassociated.forEach((points) =>
+          drawPose(points, "#c0c9c8", "Unassociated"),
+        );
+        for (const track of tracking.participants) {
+          if (track.landmarks)
+            drawPose(
+              track.landmarks,
+              track.identity === "continuous"
+                ? trackColor(track.id)
+                : "#f4bd83",
+              "Track " +
+                track.id +
+                (track.identity === "continuous" ? "" : " · provisional"),
+            );
+        }
+      }
+      for (const point of markers ?? []) {
+        ctx.fillStyle = "#111618";
+        ctx.strokeStyle = "#f4c68d";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(x(point), y(point), 10, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#f4c68d";
+        ctx.font = "700 11px system-ui";
+        ctx.textBaseline = "middle";
+        ctx.textAlign = "center";
+        ctx.fillText(point.label, x(point), y(point));
+        ctx.textAlign = "start";
       }
     };
     draw.current();
-  }, [tracking, width, height, settings]);
+  }, [tracking, width, height, settings, markers]);
 
   return <canvas aria-hidden="true" className="overlay" ref={ref} />;
 }

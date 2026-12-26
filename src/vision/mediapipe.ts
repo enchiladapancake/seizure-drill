@@ -1,6 +1,7 @@
 import { PoseLandmarker } from "@mediapipe/tasks-vision";
 import type { WasmFileset } from "@mediapipe/tasks-vision";
 import type { InferenceResult, ProviderConfig } from "./provider";
+import { DETECTION_THRESHOLDS } from "./provider";
 
 export async function createLandmarker(
   config: ProviderConfig,
@@ -14,12 +15,13 @@ export async function createLandmarker(
   if (bytes.byteLength < 1_000_000)
     throw new Error("Model file missing or incomplete.");
 
+  const thresholds = DETECTION_THRESHOLDS[config.detectionProfile];
   return PoseLandmarker.createFromOptions(fileset, {
     baseOptions: { modelAssetBuffer: bytes, delegate: config.delegate },
     runningMode: "VIDEO",
     numPoses: 4,
-    minPoseDetectionConfidence: 0.5,
-    minPosePresenceConfidence: 0.5,
+    minPoseDetectionConfidence: thresholds.detection,
+    minPosePresenceConfidence: thresholds.presence,
     minTrackingConfidence: 0.55,
     outputSegmentationMasks: false,
   });

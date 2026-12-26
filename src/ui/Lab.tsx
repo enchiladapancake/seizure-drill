@@ -16,16 +16,34 @@ import {
   Video,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import type { Checkpoint, ImagePoint } from "../evaluation/annotations";
 import {
   DEFAULT_SETTINGS,
   initialLabState,
   LabController,
+  recordingMetadata,
 } from "../media/lab-controller";
 import type { LabState } from "../media/lab-controller";
-import type { ComputePreference, PoseModel } from "../vision/provider";
+import type { MediaInput } from "../media/source";
+import { contain } from "../recognition/geometry";
+import { DEFAULT_POSTURE } from "../recognition/posture";
+import type { PostureSettings } from "../recognition/posture";
+import type {
+  ComputePreference,
+  DetectionProfile,
+  PoseModel,
+} from "../vision/provider";
+import { Evaluation } from "./Evaluation";
 import { Overlay } from "./Overlay";
 import type { OverlaySettings } from "./Overlay";
 import { Participants } from "./Participants";
+import { PostureControls } from "./PostureControls";
+
+const HIDE_TRACKING = {
+  participants: [],
+  unassociated: [],
+  detectionTrackIds: [],
+};
 
 const MODEL_DETAILS: Record<PoseModel, string> = {
   lite: "Lowest inference cost. Start here for live capture.",
@@ -57,6 +75,10 @@ function formatTime(time: number) {
 export function Lab() {
   const [state, setState] = useState(initialLabState);
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
+  const [posture, setPosture] = useState(DEFAULT_POSTURE);
+  const [checkpoints, setCheckpoints] = useState<readonly Checkpoint[]>([]);
+  const [draft, setDraft] = useState<Checkpoint | null>(null);
+  const [point, setPoint] = useState<Partial<ImagePoint>>({});
   const [overlays, setOverlays] = useState<OverlaySettings>({
     skeleton: true,
     landmarks: true,
@@ -65,6 +87,7 @@ export function Lab() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const controller = useRef<LabController | null>(null);
+  const sourceVersion = useRef(0);
 
   useEffect(() => {
     const lab = new LabController(videoRef.current!, setState);
@@ -80,7 +103,25 @@ export function Lab() {
     controller.current?.configure(next);
   }
 
-  const camera = () => void controller.current?.open({ kind: "camera" });
+  function resetAnnotations() {
+    sourceVersion.current++;
+    setCheckpoints([]);
+    setDraft(null);
+    setPoint({});
+  }
+
+  function openInput(input: MediaInput) {
+    if (state.benchmarking) return;
+    resetAnnotations();
+    void controller.current?.open(input);
+  }
+
+  function applyPosture(next: Readonly<PostureSettings>) {
+    setPosture(next);
+    controller.current?.configurePosture(next);
+  }
+
+  const camera = () => openInput({ kind: "camera" });
   const chooseVideo = () => fileRef.current?.click();
   const showVideo = state.width > 0 && !!state.source;
   let phaseText = SOURCE_STATUS[state.phase];
@@ -96,6 +137,15 @@ export function Lab() {
   ).length;
   const processed = state.metrics.processed;
   const skipped = state.metrics.skipped;
+  const version = sourceVersion.current;
+  const manualMarkers = draft
+    ? [
+        ...draft.people.map((person) => ({ ...person, label: person.subject })),
+        ...(point.x !== undefined && point.y !== undefined
+          ? [{ x: point.x, y: point.y, label: "+" }]
+          : []),
+      ]
+    : undefined;
 
   return (
     <>
@@ -116,6 +166,14 @@ export function Lab() {
             <h1>Vision Lab</h1>
             <p>Inspect multi-person pose tracking and posture evidence.</p>
           </div>
+          <button
+            className={"button " + (state.evaluation ? "primary" : "secondary")}
+            aria-pressed={state.evaluation}
+            disabled={state.benchmarking || !!draft}
+            onClick={() => controller.current?.setEvaluation(!state.evaluation)}
+          >
+            Evaluation mode
+          </button>
         </div>
         <div className="lab-grid grid items-start">
           <div className="monitor-column">
@@ -137,8 +195,7 @@ export function Lab() {
                 onDrop={(event) => {
                   event.preventDefault();
                   const file = event.dataTransfer.files[0];
-                  if (file)
-                    void controller.current?.open({ kind: "video", file });
+                  if (file) openInput({ kind: "video", file });
                 }}
               >
                 <video
@@ -150,11 +207,46 @@ export function Lab() {
                   aria-label="Input preview"
                 />
                 <Overlay
-                  tracking={state.tracking}
+                  tracking={
+                    state.evaluation && !state.benchmarking
+                      ? HIDE_TRACKING
+                      : state.tracking
+                  }
                   width={showVideo ? state.width : 0}
                   height={state.height}
                   settings={overlays}
+                  markers={manualMarkers}
                 />
+                {draft && showVideo && (
+                  <button
+                    type="button"
+                    className="annotation-surface"
+                    aria-label="Set annotation point in preview"
+                    onClick={(event) => {
+                      if (!event.detail) {
+                        document
+                          .getElementById("annotation-position-x")
+                          ?.focus();
+                        return;
+                      }
+                      if (videoRef.current?.seeking) return;
+                      const bounds =
+                        event.currentTarget.getBoundingClientRect();
+                      const fitted = contain(
+                        bounds.width,
+                        bounds.height,
+                        state.width,
+                        state.height,
+                      );
+                      const x =
+                        (event.clientX - bounds.left - fitted.x) / fitted.width;
+                      const y =
+                        (event.clientY - bounds.top - fitted.y) / fitted.height;
+                      if (x >= 0 && x <= 1 && y >= 0 && y <= 1)
+                        setPoint({ x, y });
+                    }}
+                  />
+                )}
                 {!showVideo && (
                   <>
                     <div aria-hidden="true" className="reticle">
@@ -175,13 +267,17 @@ export function Lab() {
                       <p>
                         {state.phase === "opening"
                           ? "The preview will appear when the input is ready."
-                          : "Use a webcam or drop a local video here."}
+                          : state.evaluation
+                            ? "Open a staged recording or drop it here."
+                            : "Use a webcam or drop a local video here."}
                       </p>
                       {state.phase !== "opening" && (
                         <div className="source-actions">
-                          <button className="button primary" onClick={camera}>
-                            <Video size={16} /> Enable webcam
-                          </button>
+                          {!state.evaluation && (
+                            <button className="button primary" onClick={camera}>
+                              <Video size={16} /> Enable webcam
+                            </button>
+                          )}
                           <button
                             className="button secondary"
                             onClick={chooseVideo}
@@ -209,8 +305,7 @@ export function Lab() {
                 onChange={(event) => {
                   const file = event.target.files?.[0];
                   event.target.value = "";
-                  if (file)
-                    void controller.current?.open({ kind: "video", file });
+                  if (file) openInput({ kind: "video", file });
                 }}
               />
               {state.error && (
@@ -240,7 +335,7 @@ export function Lab() {
                 </div>
                 {state.source ? (
                   <div className="capture-controls">
-                    {state.source.kind === "video" && (
+                    {state.source.kind === "video" && !state.evaluation && (
                       <button className="button compact quiet" onClick={camera}>
                         Use webcam
                       </button>
@@ -248,12 +343,17 @@ export function Lab() {
                     <button
                       className="button compact quiet"
                       onClick={chooseVideo}
+                      disabled={state.benchmarking}
                     >
                       Open video
                     </button>
                     <button
                       className="button compact secondary"
-                      onClick={() => controller.current?.stop()}
+                      disabled={state.benchmarking}
+                      onClick={() => {
+                        resetAnnotations();
+                        controller.current?.stop();
+                      }}
                     >
                       <Square size={13} /> Stop input
                     </button>
@@ -267,6 +367,7 @@ export function Lab() {
                   <button
                     className="button compact secondary"
                     onClick={() => void controller.current?.togglePlayback()}
+                    disabled={state.benchmarking || !!draft}
                     aria-label={state.playing ? "Pause video" : "Play video"}
                   >
                     {state.playing ? <Pause size={15} /> : <Play size={15} />}
@@ -281,7 +382,7 @@ export function Lab() {
                     max={state.duration || 1}
                     step={0.001}
                     value={Math.min(state.time, state.duration)}
-                    disabled={!state.duration}
+                    disabled={!state.duration || state.benchmarking || !!draft}
                     onChange={(event) =>
                       controller.current?.seek(event.target.valueAsNumber)
                     }
@@ -292,6 +393,31 @@ export function Lab() {
                 </div>
               )}
             </section>
+            {state.evaluation && (
+              <Evaluation
+                key={version}
+                recording={recordingMetadata(state)}
+                timeMs={Math.round(state.time * 1000)}
+                checkpoints={checkpoints}
+                setCheckpoints={(next) => {
+                  if (sourceVersion.current === version) setCheckpoints(next);
+                }}
+                draft={draft}
+                setDraft={setDraft}
+                point={point}
+                setPoint={setPoint}
+                captureTime={() =>
+                  controller.current?.captureAnnotationTime() ?? null
+                }
+                seek={(seconds) => controller.current?.seek(seconds)}
+                run={(annotations) =>
+                  controller.current?.runBenchmark(annotations)
+                }
+                cancel={() => controller.current?.cancelBenchmark()}
+                running={state.benchmarking}
+                reports={state.reports}
+              />
+            )}
             <section
               className="panel diagnostics"
               aria-labelledby="diagnostics-title"
@@ -386,6 +512,7 @@ export function Lab() {
                           name="model"
                           value={model}
                           checked={settings.model === model}
+                          disabled={state.benchmarking}
                           onChange={() => configure({ ...settings, model })}
                         />
                         <span>{model}</span>
@@ -400,6 +527,7 @@ export function Lab() {
                     <select
                       aria-label="Compute backend"
                       value={settings.compute}
+                      disabled={state.benchmarking}
                       onChange={(event) =>
                         configure({
                           ...settings,
@@ -413,7 +541,29 @@ export function Lab() {
                     <ChevronDown size={15} aria-hidden="true" />
                   </span>
                 </label>
+                <label className="compute-label">
+                  <span>Detection profile</span>
+                  <select
+                    value={settings.detectionProfile}
+                    disabled={state.benchmarking}
+                    onChange={(event) =>
+                      configure({
+                        ...settings,
+                        detectionProfile: event.target
+                          .value as DetectionProfile,
+                      })
+                    }
+                  >
+                    <option value="balanced">Balanced · baseline</option>
+                    <option value="sensitive">Sensitive · experimental</option>
+                  </select>
+                </label>
               </div>
+              <PostureControls
+                settings={posture}
+                apply={applyPosture}
+                disabled={state.benchmarking}
+              />
               <fieldset className="overlay-settings">
                 <legend className="sr-only">Overlay</legend>
                 <div className="overlay-heading" aria-hidden="true">
@@ -438,12 +588,15 @@ export function Lab() {
                 ))}
               </fieldset>
             </section>
-            <Participants
-              tracks={state.tracking.participants}
-              assignRole={(id, role) =>
-                controller.current?.assignRole(id, role)
-              }
-            />
+            {!state.evaluation && (
+              <Participants
+                tracks={state.tracking.participants}
+                sourceTimeMs={state.time * 1000}
+                assignRole={(id, role) =>
+                  controller.current?.assignRole(id, role)
+                }
+              />
+            )}
           </aside>
         </div>
         <footer className="workspace-footer">

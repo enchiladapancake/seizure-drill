@@ -149,5 +149,6 @@ export function startProvider(settings: VisionSettings, signal: AbortSignal) {
     signal,
     createWorker,
     createMain,
+    settings.detectionProfile,
   );
 }

@@ -1,6 +1,8 @@
 import { expect, test } from "@playwright/test";
 import type { ComputePreference } from "../../src/vision/provider";
 
+test.use({ trace: "off", screenshot: "off", video: "off" });
+
 const modelClip = process.env.SEIZURE_DRILL_CLIP;
 const compute = (process.env.SEIZURE_DRILL_COMPUTE ??
   "cpu") as ComputePreference;
@@ -9,6 +11,10 @@ for (const model of ["lite", "full", "heavy"] as const) {
   test(
     "@inference " + model + " processes a staged two-person local clip",
     async ({ page }) => {
+      test.skip(
+        !modelClip,
+        "Set SEIZURE_DRILL_CLIP to run the optional two-person integration probe.",
+      );
       test.setTimeout(65_000);
       if (!modelClip)
         throw new Error(

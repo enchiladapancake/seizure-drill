@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import { fileURLToPath } from "node:url";
 import { detection } from "../fixtures/landmarks";
+import { openEvaluation, readReport } from "./evaluation-fixture";
 import type {
   WorkerReply,
   WorkerRequest,
@@ -205,4 +206,54 @@ test("keeps a usable layout at a narrow viewport", async ({ page }) => {
   await expect(
     page.getByText("Mid-size model", { exact: false }),
   ).toBeVisible();
+});
+
+test("records private labels and exports aggregate metrics from uninterrupted full passes", async ({
+  page,
+}) => {
+  await installSyntheticWorker(page);
+  await openEvaluation(page);
+  await expect(page.getByText("Backend idle", { exact: true })).toBeVisible();
+  await page.getByRole("slider", { name: "Video position" }).fill("1.25");
+  await expect(page.locator("video")).toHaveJSProperty("seeking", false);
+  await page.getByRole("button", { name: "New checkpoint" }).click();
+  await page.getByLabel("X (%)", { exact: true }).fill("29");
+  await page.getByLabel("Y (%)", { exact: true }).fill("43");
+  await page.getByRole("button", { name: "Set participant" }).click();
+  await page.getByLabel("X (%)", { exact: true }).fill("65");
+  await page.getByLabel("Y (%)", { exact: true }).fill("43");
+  await page.getByRole("button", { name: "Set participant" }).click();
+  await page
+    .getByRole("button", { name: "Save checkpoint", exact: true })
+    .click();
+  await expect(
+    page.getByRole("list", { name: "Saved checkpoints" }),
+  ).toContainText("A · Standing / B · Standing");
+  await page.getByRole("button", { name: "Run benchmark" }).click();
+  await expect(
+    page.getByRole("slider", { name: "Video position" }),
+  ).toBeDisabled();
+  await expect(
+    page.getByRole("heading", { name: "Completed passes" }),
+  ).toBeVisible({ timeout: 12_000 });
+  const [report] = await readReport(page);
+  expect(report?.scores).toMatchObject({
+    checkpoints: 1,
+    alignedCheckpoints: 1,
+    visibleSubjects: 2,
+    detectionMisses: 0,
+    postureCoverage: 1,
+    falseConfirmations: 0,
+  });
+  expect(report?.performance.lastSourceMs).toBeGreaterThan(3500);
+  expect(JSON.stringify(report)).not.toContain("color-bars");
+
+  await page.getByRole("radio", { name: "full", exact: true }).check();
+  await page.getByRole("button", { name: "Run benchmark" }).click();
+  await expect(page.getByRole("button", { name: "Cancel pass" })).toBeVisible();
+  await page.getByRole("button", { name: "Cancel pass" }).click();
+  expect(await readReport(page)).toHaveLength(1);
+  await expect(
+    page.getByRole("list", { name: "Saved checkpoints" }),
+  ).toContainText("A · Standing");
 });

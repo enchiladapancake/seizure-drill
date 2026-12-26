@@ -45,9 +45,10 @@ export function joint(
   landmarks: readonly Landmark[],
   index: number,
   aspect: number,
+  floor = VISIBILITY_FLOOR,
 ): Point | null {
   const point = landmarks[index];
-  if (!visible(point)) return null;
+  if (!visible(point, floor)) return null;
   return { x: point.x * aspect, y: point.y, z: point.z * aspect };
 }
 
@@ -62,11 +63,15 @@ export function distance(
   return Math.hypot(a.x - b.x, a.y - b.y);
 }
 
-export function torso(landmarks: readonly Landmark[], aspect: number) {
-  const ls = joint(landmarks, JOINT.leftShoulder, aspect);
-  const rs = joint(landmarks, JOINT.rightShoulder, aspect);
-  const lh = joint(landmarks, JOINT.leftHip, aspect);
-  const rh = joint(landmarks, JOINT.rightHip, aspect);
+export function torso(
+  landmarks: readonly Landmark[],
+  aspect: number,
+  floor = VISIBILITY_FLOOR,
+) {
+  const ls = joint(landmarks, JOINT.leftShoulder, aspect, floor);
+  const rs = joint(landmarks, JOINT.rightShoulder, aspect, floor);
+  const lh = joint(landmarks, JOINT.leftHip, aspect, floor);
+  const rh = joint(landmarks, JOINT.rightHip, aspect, floor);
   if (!ls || !rs || !lh || !rh) return null;
   const shoulders = midpoint(ls, rs);
   const hips = midpoint(lh, rh);

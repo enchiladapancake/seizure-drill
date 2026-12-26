@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { contain, joint, visible } from "../../src/recognition/geometry";
-import { observePosture, TemporalPosture } from "../../src/recognition/posture";
+import {
+  DEFAULT_POSTURE,
+  observePosture,
+  TemporalPosture,
+} from "../../src/recognition/posture";
 import { horizontal, standing } from "../fixtures/landmarks";
 
 describe("posture features and coordinate normalization", () => {
@@ -65,6 +69,7 @@ describe("timestamp-based temporal posture", () => {
       kind: "observed",
       posture: "standing",
       sinceMs: 10,
+      lastObservedMs: 465,
       samples: 6,
     });
   });
@@ -83,5 +88,28 @@ describe("timestamp-based temporal posture", () => {
     expect(gate.update({ posture: "supine" }, 950).kind).toBe("uncertain");
     expect(gate.update({ posture: "supine" }, 1050).kind).toBe("uncertain");
     expect(gate.update({ posture: "supine" }, 1100).kind).toBe("uncertain");
+  });
+
+  it("honors configured thresholds and rejects an observation delivered after its freshness limit", () => {
+    const staged = standing();
+    staged[11]!.visibility = 0.48;
+    expect(
+      observePosture(staged, 1, { ...DEFAULT_POSTURE, visibility: 0.45 }),
+    ).toEqual({ posture: "standing" });
+    const gate = new TemporalPosture({
+      ...DEFAULT_POSTURE,
+      holdMs: 120,
+      maxGapMs: 100,
+      freshnessMs: 200,
+    });
+    const pose = { posture: "standing" as const };
+    gate.update(pose, 0);
+    gate.update(pose, 60);
+    expect(gate.update(pose, 120).kind).toBe("observed");
+    expect(gate.update(pose, 180, 381)).toEqual({
+      kind: "uncertain",
+      reason: "stale-observation",
+    });
+    expect(gate.update(pose, 240).kind).toBe("uncertain");
   });
 });

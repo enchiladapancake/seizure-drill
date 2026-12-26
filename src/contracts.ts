@@ -7,6 +7,8 @@ export type Uncertainty =
   | "unresolved-orientation"
   | "accumulating-evidence"
   | "identity-ambiguous"
+  | "identity-unconfirmed"
+  | "stale-observation"
   | "not-observed";
 
 export type PostureEvidence =
@@ -14,6 +16,7 @@ export type PostureEvidence =
       kind: "observed";
       posture: Posture;
       sinceMs: TimestampMs;
+      lastObservedMs: TimestampMs;
       samples: number;
     }
   | { kind: "uncertain"; reason: Uncertainty };
@@ -40,8 +43,11 @@ export interface PoseFrame {
 
 export interface ParticipantTrack {
   id: number;
+  /** Effective operator assignment, only exposed with usable identity continuity. */
   role: ParticipantRole | null;
-  status: "tracking" | "occluded" | "ambiguous";
+  roleConfirmationRequired: boolean;
+  identity: "continuous" | "provisional" | "unresolved";
+  status: "tracking" | "occluded" | "ambiguous" | "stale";
   lastSeenMs: TimestampMs;
   visibility: number | null;
   landmarks: readonly Landmark[] | null;
@@ -54,12 +60,54 @@ export interface SessionTimeRange {
   segment: number;
 }
 
-export interface ActionEvidence {
+export type EvidenceProvenance =
+  | {
+      kind: "pose-model";
+      provider: string;
+      model: string;
+      modelVersion: string;
+      ruleVersion: string;
+      segment: number;
+      frameTimestampMs: TimestampMs;
+    }
+  | {
+      kind: "human-annotation" | "interactive-decision";
+      segment: number;
+      timestampMs: TimestampMs;
+    };
+
+export type ObservationCoverage =
+  | { state: "observed"; time: SessionTimeRange; samples: number }
+  | {
+      state: "partial" | "unavailable";
+      time: SessionTimeRange;
+      reason: Uncertainty;
+    };
+
+export interface RawPoseObservation {
+  frame: PoseFrame;
+  provenance: Extract<EvidenceProvenance, { kind: "pose-model" }>;
+}
+
+export type ActionEvidence = {
   actionId: string;
-  participantId: number;
   time: SessionTimeRange;
-  state: "observed" | "uncertain";
-  observation: string;
+  provenance: readonly EvidenceProvenance[];
+  coverage: readonly ObservationCoverage[];
+} & (
+  | { state: "observed"; participantId: number; observation: string }
+  | {
+      state: "ambiguous" | "unavailable";
+      participantId?: number;
+      reason: Uncertainty;
+    }
+);
+
+export interface InteractiveDecision {
+  promptId: string;
+  optionId: string;
+  time: { segment: number; timestampMs: TimestampMs };
+  role: ParticipantRole | null;
 }
 
 export interface ProtocolDefinition {
@@ -87,6 +135,7 @@ export interface DrillSession {
   source: "camera" | "video";
   startedAt: string;
   evidence: readonly ActionEvidence[];
+  decisions: readonly InteractiveDecision[];
 }
 
 export interface AssessmentResult {
@@ -95,6 +144,7 @@ export interface AssessmentResult {
     criterionId: string;
     outcome: "confirmed" | "missed" | "unable-to-verify";
     evidence: readonly ActionEvidence[];
+    coverage: readonly ObservationCoverage[];
     rationale: string;
   }[];
 }

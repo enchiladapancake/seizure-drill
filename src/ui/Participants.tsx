@@ -18,14 +18,18 @@ const REASONS: Record<Uncertainty, string> = {
   "unresolved-orientation": "Orientation unresolved",
   "accumulating-evidence": "Gathering evidence",
   "identity-ambiguous": "Identity ambiguous",
+  "identity-unconfirmed": "Tracking location only",
+  "stale-observation": "Observation expired",
   "not-observed": "Out of view",
 };
 
 export function Participants({
   tracks,
+  sourceTimeMs,
   assignRole,
 }: {
   tracks: readonly ParticipantTrack[];
+  sourceTimeMs: number;
   assignRole: (id: number, role: ParticipantRole | null) => void;
 }) {
   const active = tracks.filter((track) => track.status === "tracking").length;
@@ -49,12 +53,23 @@ export function Participants({
                   style={{ backgroundColor: trackColor(track.id) }}
                 />
                 <strong>Track {track.id}</strong>
-                <span className={"track-state " + track.status}>
+                <span
+                  className={
+                    "track-state " +
+                    (track.identity === "provisional"
+                      ? "provisional"
+                      : track.status)
+                  }
+                >
                   {track.status === "tracking"
-                    ? "Tracked"
-                    : track.status === "occluded"
-                      ? "Occluded"
-                      : "Ambiguous"}
+                    ? track.identity === "continuous"
+                      ? "Tracked"
+                      : "Provisional"
+                    : {
+                        occluded: "Occluded",
+                        ambiguous: "Ambiguous",
+                        stale: "Stale",
+                      }[track.status]}
                 </span>
               </div>
               <label className="track-role">
@@ -62,7 +77,10 @@ export function Participants({
                 <select
                   aria-label={"Role for track " + track.id}
                   value={track.role ?? ""}
-                  disabled={track.status !== "tracking"}
+                  disabled={
+                    track.status !== "tracking" ||
+                    track.identity !== "continuous"
+                  }
                   onChange={(event) =>
                     assignRole(
                       track.id,
@@ -75,6 +93,19 @@ export function Participants({
                   <option value="responder">Responder</option>
                 </select>
               </label>
+              {track.roleConfirmationRequired && (
+                <p className="track-reason">Reconfirm this person’s role.</p>
+              )}
+              <div className="track-measure">
+                <span>Last detected</span>
+                <span className="mono">
+                  {Math.max(
+                    0,
+                    (sourceTimeMs - track.lastSeenMs) / 1000,
+                  ).toFixed(2)}{" "}
+                  s ago
+                </span>
+              </div>
               <div className="track-measure">
                 <span>Landmarks visible</span>
                 <span className="mono">

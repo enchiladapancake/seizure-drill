@@ -4,18 +4,34 @@ import type {
   ParticipantTrack,
   PoseFrame,
 } from "../contracts";
-import { distance, midpoint, torso, visible } from "./geometry";
-import { observePosture, TemporalPosture } from "./posture";
+import { distance, JOINT, joint, midpoint, visible } from "./geometry";
+import type { Point } from "./geometry";
+import { DEFAULT_POSTURE, observePosture, TemporalPosture } from "./posture";
+import type { PostureSettings } from "./posture";
+import { match } from "./assignment";
 
 const RETAIN_MS = 1100;
 const UNMATCHED_COST = 0.95;
 const AMBIGUITY_MARGIN = 0.12;
 const MAX_TRACKS = 12;
+const MAX_CONTINUITY_GAP_MS = 600;
+const MAX_MISSING_RECOVERY_MS = 250;
+const TORSO_JOINTS = [
+  JOINT.leftShoulder,
+  JOINT.rightShoulder,
+  JOINT.leftHip,
+  JOINT.rightHip,
+];
 
 interface Anchor {
   x: number;
   y: number;
   scale: number;
+}
+
+interface Geometry {
+  joints: readonly (Point | null)[];
+  anchor: Anchor | null;
 }
 
 interface TrackState {
@@ -24,97 +40,142 @@ interface TrackState {
   vx: number;
   vy: number;
   temporal: TemporalPosture;
+  reference: Geometry;
+  selectedRole: ParticipantRole | null;
+  reconfirm: boolean;
+  lastCertainMs: number;
+  clearFrames: number;
 }
 
-function anchorFor(
-  landmarks: readonly Landmark[],
-  aspect: number,
-): Anchor | null {
-  const body = torso(landmarks, aspect);
-  if (!body || body.length < 0.025) return null;
-  const { shoulders, hips, ls, rs } = body;
+function geometryFor(landmarks: readonly Landmark[], aspect: number): Geometry {
+  const joints = TORSO_JOINTS.map((index) => joint(landmarks, index, aspect));
+  const [ls, rs, lh, rh] = joints;
+  if (!ls || !rs || !lh || !rh) return { joints, anchor: null };
+  const shoulders = midpoint(ls, rs);
+  const hips = midpoint(lh, rh);
+  const length = distance(shoulders, hips);
   return {
-    ...midpoint(shoulders, hips),
-    scale: Math.max(body.length, distance(ls, rs)),
+    joints,
+    anchor:
+      length >= 0.025
+        ? {
+            ...midpoint(shoulders, hips),
+            scale: Math.max(length, distance(ls, rs)),
+          }
+        : null,
   };
 }
 
-function cost(state: TrackState, anchor: Anchor, timestampMs: number) {
+/** Torso point for geometric benchmark matching, even when identity cannot be associated. */
+export function detectionCenter(
+  landmarks: readonly Landmark[],
+  aspect: number,
+) {
+  const geometry = geometryFor(landmarks, aspect);
+  const points = geometry.joints.filter(
+    (point): point is Point => point !== null,
+  );
+  if (!points.length) return null;
+  return {
+    x: points.reduce((sum, point) => sum + point.x / aspect, 0) / points.length,
+    y: points.reduce((sum, point) => sum + point.y, 0) / points.length,
+  };
+}
+
+function anchorForTrack(state: TrackState, geometry: Geometry, time: number) {
+  if (geometry.anchor) return geometry.anchor;
+  const joints = geometry.joints;
+  const sameSide = (joints[0] && joints[2]) || (joints[1] && joints[3]);
+  if (
+    !sameSide ||
+    state.clearFrames < 1 ||
+    time - state.lastCertainMs > MAX_CONTINUITY_GAP_MS
+  )
+    return null;
+  const reference = state.reference.anchor!;
+  const shifts = joints.flatMap((point, index) => {
+    const prior = state.reference.joints[index];
+    return point && prior
+      ? [{ x: point.x - prior.x, y: point.y - prior.y }]
+      : [];
+  });
+  const dx = shifts.reduce((sum, point) => sum + point.x, 0) / shifts.length;
+  const dy = shifts.reduce((sum, point) => sum + point.y, 0) / shifts.length;
+  if (
+    shifts.some(
+      (shift) => distance(shift, { x: dx, y: dy }) > reference.scale * 0.4,
+    )
+  )
+    return null;
+  return { x: reference.x + dx, y: reference.y + dy, scale: reference.scale };
+}
+
+function predicted(state: TrackState, timestampMs: number) {
   const elapsed = Math.min(250, timestampMs - state.track.lastSeenMs);
-  const prediction = {
+  return {
     x: state.anchor.x + state.vx * elapsed,
     y: state.anchor.y + state.vy * elapsed,
   };
+}
+
+function cost(
+  state: TrackState,
+  anchor: Anchor,
+  timestampMs: number,
+  partial: boolean,
+) {
+  const prediction = predicted(state, timestampMs);
   const gate = Math.min(
     0.35,
     0.055 + Math.max(anchor.scale, state.anchor.scale) * 0.75,
   );
   const error = distance(prediction, anchor);
   const scaleError = Math.abs(Math.log(anchor.scale / state.anchor.scale));
-  if (error > gate || scaleError > 1.2) return Infinity;
-  return (error / gate) * 0.85 + scaleError * 0.16;
-}
-
-/** Enumerate the small assignment matrix and record the cheapest alternative for each detection. */
-function match(costs: readonly number[][], trackCount: number) {
-  const current = Array<number>(costs.length).fill(-1);
-  const alternatives = costs.map(() =>
-    Array<number>(trackCount + 1).fill(Infinity),
-  );
-  let best = current.slice();
-  let bestCost = Infinity;
-
-  function visit(row: number, used: number, total: number) {
-    if (row === costs.length) {
-      if (total < bestCost) {
-        bestCost = total;
-        best = current.slice();
-      }
-      current.forEach((index, detection) => {
-        const options = alternatives[detection]!;
-        options[index + 1] = Math.min(options[index + 1]!, total);
-      });
-      return;
-    }
-    current[row] = -1;
-    visit(row + 1, used, total + UNMATCHED_COST);
-    costs[row]!.forEach((value, index) => {
-      const mask = 1 << index;
-      if (!Number.isFinite(value) || used & mask) return;
-      current[row] = index;
-      visit(row + 1, used | mask, total + value);
-    });
-  }
-
-  visit(0, 0, 0);
-  const ambiguous = new Set<number>();
-  const disputed = new Set<number>();
-  alternatives.forEach((options, detection) => {
-    const preferred = best[detection]!;
-    options.forEach((value, option) => {
-      const alternative = option - 1;
-      if (alternative === preferred || value > bestCost + AMBIGUITY_MARGIN)
-        return;
-      ambiguous.add(detection);
-      if (preferred >= 0) disputed.add(preferred);
-      if (alternative >= 0) disputed.add(alternative);
-    });
-  });
-  return { best, ambiguous, disputed };
+  if (error > gate * (partial ? 0.65 : 1) || scaleError > 1.2) return Infinity;
+  return (error / gate) * 0.85 + scaleError * 0.16 + (partial ? 0.15 : 0);
 }
 
 export interface TrackingFrame {
   participants: readonly ParticipantTrack[];
   unassociated: readonly (readonly Landmark[])[];
+  /** Indexed within this frame only. Null means no track association. */
+  detectionTrackIds: readonly (number | null)[];
 }
 
 export class ParticipantTracker {
   private states: TrackState[] = [];
   private nextId = 1;
   private lastTimestampMs = -Infinity;
+  private postureSettings: Readonly<PostureSettings> = DEFAULT_POSTURE;
 
-  update(frame: PoseFrame): TrackingFrame {
-    if (frame.timestampMs <= this.lastTimestampMs) this.states = [];
+  configurePosture(settings: Readonly<PostureSettings>) {
+    this.postureSettings = settings;
+    for (const state of this.states) {
+      state.temporal = new TemporalPosture(settings);
+      if (
+        state.track.status === "tracking" &&
+        state.track.identity === "continuous"
+      ) {
+        state.track = {
+          ...state.track,
+          posture: { kind: "uncertain", reason: "accumulating-evidence" },
+        };
+      }
+    }
+    return this.participants();
+  }
+
+  update(frame: PoseFrame, currentSourceMs = frame.timestampMs): TrackingFrame {
+    if (
+      !Number.isFinite(frame.timestampMs) ||
+      frame.timestampMs <= this.lastTimestampMs
+    ) {
+      return {
+        participants: this.participants(),
+        unassociated: [],
+        detectionTrackIds: [],
+      };
+    }
     this.lastTimestampMs = frame.timestampMs;
     const time = frame.timestampMs;
     const aspect = frame.width / frame.height;
@@ -123,30 +184,65 @@ export class ParticipantTracker {
     );
     const existing = this.states.slice();
     const detections = frame.detections.slice(0, 4);
-    const anchors = detections.map(({ landmarks }) =>
-      anchorFor(landmarks, aspect),
+    const geometries = detections.map(({ landmarks }) =>
+      geometryFor(landmarks, aspect),
+    );
+    const anchors = geometries.map((geometry) =>
+      existing.map((state) => anchorForTrack(state, geometry, time)),
+    );
+    const costs = anchors.map((row, index) =>
+      row.map((anchor, track) =>
+        anchor
+          ? cost(existing[track]!, anchor, time, !geometries[index]!.anchor)
+          : Infinity,
+      ),
     );
     const { best, ambiguous, disputed } = match(
-      anchors.map((anchor) =>
-        existing.map((state) =>
-          anchor ? cost(state, anchor, time) : Infinity,
-        ),
-      ),
+      costs,
       existing.length,
+      UNMATCHED_COST,
+      AMBIGUITY_MARGIN,
     );
+    const crowded = new Set<number>();
+    costs.forEach((row, index) => {
+      const assigned = best[index]!;
+      if (assigned < 0) return;
+      const center = anchors[index]![assigned]!;
+      row.forEach((value, alternative) => {
+        if (alternative === assigned || value >= UNMATCHED_COST) return;
+        const other = existing[alternative]!;
+        if (
+          distance(center, predicted(other, time)) >
+          Math.max(center.scale, other.anchor.scale) * 0.8
+        )
+          return;
+        crowded.add(assigned);
+        crowded.add(alternative);
+        if (!geometries[index]!.anchor) {
+          ambiguous.add(index);
+          disputed.add(assigned);
+          disputed.add(alternative);
+        }
+      });
+    });
     const seen = new Set<number>();
     const unassociated: (readonly Landmark[])[] = [];
+    const detectionTrackIds = Array<number | null>(detections.length).fill(
+      null,
+    );
+    const fresh = currentSourceMs - time <= this.postureSettings.freshnessMs;
 
     detections.forEach(({ landmarks }, index) => {
-      const anchor = anchors[index];
+      const geometry = geometries[index]!;
       const assigned = best[index]!;
+      const anchor = assigned < 0 ? geometry.anchor : anchors[index]![assigned];
       if (!anchor || ambiguous.has(index) || disputed.has(assigned)) {
         unassociated.push(landmarks);
         return;
       }
       let state = existing[assigned];
       if (!state) {
-        if (this.states.length >= MAX_TRACKS) {
+        if (this.states.length >= MAX_TRACKS || !geometry.anchor) {
           unassociated.push(landmarks);
           return;
         }
@@ -154,10 +250,17 @@ export class ParticipantTracker {
           anchor,
           vx: 0,
           vy: 0,
-          temporal: new TemporalPosture(),
+          temporal: new TemporalPosture(this.postureSettings),
+          reference: geometry,
+          selectedRole: null,
+          reconfirm: false,
+          lastCertainMs: time,
+          clearFrames: 2,
           track: {
             id: this.nextId++,
             role: null,
+            roleConfirmationRequired: false,
+            identity: "continuous",
             status: "tracking",
             lastSeenMs: time,
             landmarks: null,
@@ -169,7 +272,9 @@ export class ParticipantTracker {
       } else {
         const elapsed = time - state.track.lastSeenMs;
         const velocityWeight =
-          state.track.status === "tracking" && elapsed <= 250 ? 0.55 : 0;
+          geometry.anchor && state.track.status === "tracking" && elapsed <= 250
+            ? 0.55
+            : 0;
         state.vx =
           velocityWeight * ((anchor.x - state.anchor.x) / elapsed) +
           0.35 * state.vx;
@@ -179,23 +284,71 @@ export class ParticipantTracker {
       }
 
       state.anchor = anchor;
+      const risky = crowded.has(assigned);
+      const uncertainReturn =
+        state.track.status === "occluded" &&
+        (time - state.track.lastSeenMs > MAX_MISSING_RECOVERY_MS ||
+          (costs[index]?.[assigned] ?? Infinity) > 0.4);
+      if (
+        risky ||
+        uncertainReturn ||
+        time - state.lastCertainMs > MAX_CONTINUITY_GAP_MS
+      )
+        state.reconfirm = true;
+      if (geometry.anchor && !risky && fresh) {
+        state.reference = geometry;
+        state.clearFrames = Math.min(2, state.clearFrames + 1);
+      } else if (risky) {
+        state.clearFrames = 0;
+      }
+      const continuous =
+        !!geometry.anchor && fresh && !risky && state.clearFrames >= 2;
+      if (continuous) state.lastCertainMs = time;
+      const posture = continuous
+        ? state.temporal.update(
+            observePosture(landmarks, aspect, this.postureSettings),
+            time,
+            currentSourceMs,
+          )
+        : {
+            kind: "uncertain" as const,
+            reason: fresh
+              ? ("identity-unconfirmed" as const)
+              : ("stale-observation" as const),
+          };
+      if (!continuous) state.temporal.reset();
       seen.add(state.track.id);
+      detectionTrackIds[index] = state.track.id;
       state.track = {
         ...state.track,
-        status: "tracking",
+        status: fresh ? "tracking" : "stale",
+        identity: continuous ? "continuous" : "provisional",
+        role: continuous && !state.reconfirm ? state.selectedRole : null,
+        roleConfirmationRequired: state.reconfirm && !!state.selectedRole,
         lastSeenMs: time,
-        landmarks,
-        visibility: landmarks.filter((point) => visible(point)).length / 33,
-        posture: state.temporal.update(observePosture(landmarks, aspect), time),
+        landmarks: fresh ? landmarks : null,
+        visibility: fresh
+          ? landmarks.filter((point) => visible(point)).length / 33
+          : null,
+        posture,
       };
     });
 
     existing.forEach((state, index) => {
       if (seen.has(state.track.id)) return;
-      const ambiguousIdentity = disputed.has(index);
+      const ambiguousIdentity = disputed.has(index) || crowded.has(index);
+      if (
+        ambiguousIdentity ||
+        time - state.lastCertainMs > MAX_CONTINUITY_GAP_MS
+      )
+        state.reconfirm = true;
+      if (ambiguousIdentity) state.clearFrames = 0;
       state.temporal.reset();
       state.track = {
         ...state.track,
+        identity: "unresolved",
+        role: null,
+        roleConfirmationRequired: state.reconfirm && !!state.selectedRole,
         status: ambiguousIdentity ? "ambiguous" : "occluded",
         landmarks: null,
         visibility: null,
@@ -205,20 +358,58 @@ export class ParticipantTracker {
         },
       };
     });
-    return { participants: this.participants(), unassociated };
+    return {
+      participants: this.participants(),
+      unassociated: fresh ? unassociated : [],
+      detectionTrackIds,
+    };
   }
 
   assignRole(id: number, role: ParticipantRole | null) {
     const target = this.states.find(
-      ({ track }) => track.id === id && track.status === "tracking",
+      ({ track }) =>
+        track.id === id &&
+        track.status === "tracking" &&
+        track.identity === "continuous",
     );
     if (!target) return this.participants();
     for (const state of this.states) {
-      if (state === target) state.track = { ...state.track, role };
-      else if (role && state.track.role === role)
-        state.track = { ...state.track, role: null };
+      if (state !== target && (!role || state.selectedRole !== role)) continue;
+      state.selectedRole = state === target ? role : null;
+      state.reconfirm = false;
+      state.temporal.reset();
+      state.track = {
+        ...state.track,
+        role: state.selectedRole,
+        roleConfirmationRequired: false,
+        posture:
+          state.track.identity === "continuous"
+            ? { kind: "uncertain", reason: "accumulating-evidence" }
+            : state.track.posture,
+      };
     }
     return this.participants();
+  }
+
+  invalidateFreshness() {
+    for (const state of this.states) {
+      if (state.track.status !== "tracking") continue;
+      state.temporal.reset();
+      state.track = {
+        ...state.track,
+        role: null,
+        status: "stale",
+        identity: "unresolved",
+        landmarks: null,
+        visibility: null,
+        posture: { kind: "uncertain", reason: "stale-observation" },
+      };
+    }
+    return {
+      participants: this.participants(),
+      unassociated: [],
+      detectionTrackIds: [],
+    };
   }
 
   reset() {
