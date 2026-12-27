@@ -1,6 +1,9 @@
 import { useState } from "react";
 import type { DrillSession } from "../contracts";
-import { SEIZURE_SCENARIO } from "../scenario/seizure-first-aid";
+import {
+  PLAN_LIMIT_NOTE,
+  SEIZURE_SCENARIO,
+} from "../scenario/seizure-first-aid";
 import { LiveDrill } from "./LiveDrill";
 import { Shell } from "./Shell";
 
@@ -19,12 +22,15 @@ export function Drill({
     SEIZURE_SCENARIO.storylines[0]!.id,
   );
   const [record, setRecord] = useState(false);
+  const [callAfter, setCallAfter] = useState("");
+  const [contact, setContact] = useState("");
   const [ready, setReady] = useState(false);
 
   if (ready)
     return (
       <LiveDrill
         storylineId={storyline}
+        plan={{ callAfterMin: Number(callAfter), contact: contact.trim() }}
         record={record}
         onBack={() => setReady(false)}
         onSession={onSession}
@@ -60,6 +66,47 @@ export function Drill({
                 </label>
               ))}
             </div>
+          </fieldset>
+          <fieldset className="plan-form">
+            <legend>Your action plan</legend>
+            <p>
+              Copy these from the plan of the person you support. The app does
+              not suggest or check them.
+            </p>
+            <label>
+              Call 911
+              <select
+                required
+                value={callAfter}
+                onChange={(event) => setCallAfter(event.target.value)}
+              >
+                <option value="">Choose a time</option>
+                <option value="0">As soon as a seizure starts</option>
+                {[1, 2, 3, 4, 5].map((minutes) => (
+                  <option key={minutes} value={minutes}>
+                    After {minutes} {minutes === 1 ? "minute" : "minutes"}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <p className="quiet-note">{PLAN_LIMIT_NOTE}</p>
+            <label>
+              Who to contact
+              <input
+                type="text"
+                required
+                pattern=".*\S.*"
+                maxLength={40}
+                autoComplete="off"
+                placeholder="First name or relationship"
+                value={contact}
+                onChange={(event) => setContact(event.target.value)}
+              />
+            </label>
+            <label className="check">
+              <input type="checkbox" required />
+              <span>I entered this plan myself and want to practice it.</span>
+            </label>
           </fieldset>
           <fieldset>
             <legend>Agree on safety</legend>

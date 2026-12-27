@@ -14,7 +14,7 @@ npm run models
 npm run dev
 ```
 
-Open [http://127.0.0.1:5173/](http://127.0.0.1:5173/) and choose **Set up this rehearsal**. Pick a storyline, agree on the safety points, decide whether to record, then turn on the camera and say who is who. A third person at the screen makes it easier to enter the choices the responder calls out.
+Open [http://127.0.0.1:5173/](http://127.0.0.1:5173/) and choose **Set up this rehearsal**. Pick a storyline, enter the call time and contact from an action plan, agree on the safety points, decide whether to record, then turn on the camera and say who is who. A third person at the screen makes it easier to enter the choices the responder calls out.
 
 ### Vision Lab
 

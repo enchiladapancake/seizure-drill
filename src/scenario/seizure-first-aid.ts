@@ -1,9 +1,17 @@
-import type { ScenarioDefinition } from "../contracts";
+import type { ActionPlan, ScenarioDefinition } from "../contracts";
 import { SEIZURE_PROTOCOL } from "./protocol";
+
+/** Quotes the CDC page listed in the protocol sources. */
+export const PLAN_LIMIT_NOTE =
+  "Later times are not offered. The CDC lists “The seizure lasts longer than 5 minutes” as a reason to call 911.";
+
+/** Scripted for teaching. A short seizure stops before the plan would call for help. */
+const shortSeizure = ({ callAfterMin }: ActionPlan) =>
+  callAfterMin ? Math.min(120, callAfterMin * 60 - 30) : 120;
 
 export const SEIZURE_SCENARIO: ScenarioDefinition = {
   id: "convulsive-seizure-at-home",
-  version: "1.0.0",
+  version: "2.0.0",
   protocol: { id: SEIZURE_PROTOCOL.id, version: SEIZURE_PROTOCOL.version },
   title: "A seizure in the living room",
   summary:
@@ -12,21 +20,26 @@ export const SEIZURE_SCENARIO: ScenarioDefinition = {
     {
       id: "prolonged",
       title: "Known epilepsy, long seizure",
-      description: "Alex has epilepsy. This seizure passes five minutes.",
+      description:
+        "Alex has epilepsy. The shaking lasts past the call time in your plan.",
+      shakingStopsSec: ({ callAfterMin }) => callAfterMin * 60 + 60,
     },
     {
       id: "brief",
       title: "Known epilepsy, short seizure",
-      description: "Alex has epilepsy. This seizure stops after two minutes.",
+      description: "Alex has epilepsy. The shaking stops within two minutes.",
+      shakingStopsSec: shortSeizure,
     },
     {
       id: "first-seizure",
       title: "First seizure",
       description: "Alex has never had a seizure before.",
+      shakingStopsSec: () => 120,
     },
   ],
   actions: {
-    "note-time": "Check the clock and start timing",
+    "timer-start": "Start the timer",
+    "timer-stop": "Stop the timer",
     "hold-still": "Hold Alex still to stop the shaking",
     stay: "Stay with Alex and keep calm",
     "clear-area": "Move hard and sharp things away",
@@ -40,7 +53,7 @@ export const SEIZURE_SCENARIO: ScenarioDefinition = {
     "stay-until-alert": "Stay close until Alex is fully alert",
     "sit-safely": "Help Alex sit somewhere safe",
     explain: "Comfort Alex and explain what happened",
-    "offer-contact": "Offer to call a friend or family member",
+    "offer-contact": "Offer to call {contact} (simulated)",
   },
   stages: [
     {
@@ -49,12 +62,10 @@ export const SEIZURE_SCENARIO: ScenarioDefinition = {
       openings: [
         {
           when: { storylines: ["first-seizure"] },
-          simulatedSec: 0,
           narration:
             "Alex stops mid-sentence, goes stiff, then starts to shake. You know Alex has never had a seizure before.",
         },
         {
-          simulatedSec: 0,
           narration:
             "Alex stops mid-sentence, goes stiff, then starts to shake. You know Alex has epilepsy.",
         },
@@ -65,7 +76,7 @@ export const SEIZURE_SCENARIO: ScenarioDefinition = {
         responder: "Stay on your feet nearby. Say each choice out loud.",
       },
       actionIds: [
-        "note-time",
+        "timer-start",
         "hold-still",
         "stay",
         "clear-area",
@@ -78,7 +89,6 @@ export const SEIZURE_SCENARIO: ScenarioDefinition = {
       title: "Alex is on the floor",
       openings: [
         {
-          simulatedSec: 40,
           narration:
             "Alex is lying on the floor and still shaking. They do not respond to your voice.",
         },
@@ -95,76 +105,93 @@ export const SEIZURE_SCENARIO: ScenarioDefinition = {
         "cushion-head",
         "loosen-neck",
         "hold-still",
-        "note-time",
+        "timer-start",
+        "clear-area",
+        "call-911",
+      ],
+      cue: {
+        afterChoosing: "side-position",
+        evidenceActionId: "back-to-side",
+      },
+    },
+    {
+      id: "on-side",
+      title: "Alex is on their side",
+      when: { chosen: "side-position" },
+      openings: [
+        { narration: "Alex is lying on their side now and still shaking." },
+      ],
+      staging: {
+        "simulated-person": "Stay on your side and breathe normally.",
+        responder: "Keep an arm's length away and describe what you would do.",
+      },
+      actionIds: [
+        "cushion-head",
+        "timer-start",
+        "loosen-neck",
         "clear-area",
         "call-911",
       ],
     },
     {
-      id: "five-minutes",
-      title: "Five minutes",
-      when: { storylines: ["prolonged"] },
+      id: "still-shaking",
+      title: "Alex is still shaking",
       openings: [
         {
           when: { chosen: "call-911" },
-          simulatedSec: 300,
           narration:
-            "Five minutes have passed and Alex is still shaking. In the story, help is already on the way.",
+            "The shaking has not stopped. In the story, help is on the way.",
         },
-        {
-          simulatedSec: 300,
-          narration: "Five minutes have passed and Alex is still shaking.",
-        },
+        { narration: "The shaking has not stopped." },
       ],
       staging: {
-        "simulated-person": "Stay on your side and breathe normally.",
-        responder: "Stay nearby. No real call is placed.",
+        "simulated-person": "Stay where you are and breathe normally.",
+        responder: "Stay nearby and keep an eye on the timer.",
       },
-      actionIds: ["stay", "object-in-mouth", "call-911", "hold-still"],
+      actionIds: [
+        "object-in-mouth",
+        "timer-start",
+        "stay",
+        "call-911",
+        "hold-still",
+      ],
+      endsWithShaking: true,
     },
     {
       id: "recovery",
       title: "The shaking stops",
       openings: [
         {
-          when: { storylines: ["prolonged"] },
-          simulatedSec: 390,
           narration:
             "The shaking has stopped. Alex is breathing, drowsy and confused.",
-        },
-        {
-          simulatedSec: 120,
-          narration:
-            "After two minutes the shaking stops. Alex is breathing, drowsy and confused.",
         },
       ],
       staging: {
         "simulated-person": "Rest on your side with your eyes open.",
         responder: "Stay nearby and talk calmly.",
       },
-      actionIds: ["offer-water", "stay-until-alert", "leave", "call-911"],
+      actionIds: [
+        "timer-stop",
+        "offer-water",
+        "stay-until-alert",
+        "leave",
+        "call-911",
+      ],
     },
     {
       id: "alert",
       title: "Alex is alert again",
       openings: [
         {
-          when: { storylines: ["prolonged"] },
-          simulatedSec: 780,
           narration:
-            "Alex knows where they are and can answer you. They ask what happened.",
-        },
-        {
-          simulatedSec: 420,
-          narration:
-            "Alex knows where they are and can answer you. They ask what happened.",
+            "A little later, Alex knows where they are and can answer you. They ask what happened.",
         },
       ],
       staging: {
         "simulated-person": "Sit up when you are ready.",
         responder: "Give Alex space to sit up unaided.",
       },
-      actionIds: ["sit-safely", "explain", "offer-contact"],
+      actionIds: ["timer-stop", "sit-safely", "explain", "offer-contact"],
     },
   ],
 };

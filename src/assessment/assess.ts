@@ -10,13 +10,14 @@ import type {
   ScenarioDefinition,
   SessionTimeRange,
 } from "../contracts";
+import { SUSTAINED_MS } from "../recognition/actions";
 import { UNCERTAINTY_LABELS } from "../recognition/labels";
-import { holds } from "../scenario/engine";
+import { fill, holds, shakingStopsSec } from "../scenario/engine";
+import { formatTime } from "../time";
 
-export const ASSESSMENT_RULES_VERSION = "1.0.0";
+export const ASSESSMENT_RULES_VERSION = "2.0.0";
 
 /** Starting values. Staged recordings still need to show that they are strict enough. */
-const MIN_CONFIRM_MS = 1000;
 const MIN_WINDOW_MS = 5000;
 const MIN_COVERAGE = 0.8;
 const MAX_GAP_MS = 2000;
@@ -79,6 +80,50 @@ function mainObstacle(
   return [...totals].toSorted((a, b) => b[1] - a[1])[0]?.[0];
 }
 
+function judgeTimer(
+  rule: Extract<CriterionRule, { kind: "timer" }>,
+  session: DrillSession,
+  scenario: ScenarioDefinition,
+  opportunityComplete: boolean,
+): Verdict {
+  const { progress } = session;
+  const find = (id: string) =>
+    progress.decisions.find(({ actionId }) => actionId === id);
+  const start = find(rule.startId);
+  const stop = find(rule.stopId);
+  const base = { coverage: null, evidence: [] };
+  if (!start)
+    return {
+      ...base,
+      outcome: opportunityComplete ? "missed" : "unable-to-verify",
+      decisions: [],
+      rationale: opportunityComplete
+        ? "The shaking stopped before you started the timer."
+        : "The rehearsal ended before every chance to start the timer had passed.",
+    };
+  let rationale =
+    "You started the timer " +
+    formatTime(start.storySec) +
+    " after the seizure began";
+  rationale += stop
+    ? " and stopped it at " + formatTime(stop.storySec - start.storySec) + "."
+    : " and did not stop it.";
+  if (opportunityComplete)
+    rationale +=
+      " The shaking lasted " +
+      formatTime(shakingStopsSec(scenario, progress)) +
+      ".";
+  if (progress.skippedSec)
+    rationale +=
+      " You skipped " + formatTime(progress.skippedSec) + " of the wait.";
+  return {
+    ...base,
+    outcome: "confirmed",
+    decisions: stop ? [start, stop] : [start],
+    rationale,
+  };
+}
+
 function judgeChoice(
   rule: Extract<CriterionRule, { kind: "choose" | "avoid" }>,
   session: DrillSession,
@@ -129,17 +174,26 @@ function judgeChoice(
       ...base,
       outcome: "confirmed",
       decisions: inTime,
-      rationale:
-        "You made this choice while it applied. This records the decision, not how it was carried out.",
+      rationale: rule.dueByPlan
+        ? "You called at " +
+          formatTime(inTime[0]!.storySec) +
+          ". Your plan says " +
+          formatTime(session.progress.plan.callAfterMin * 60) +
+          ". Calling sooner is never counted against you."
+        : "You made this choice while it applied. This records the decision, not how it was carried out.",
     };
   if (!opportunityComplete) return unfinished;
   return {
     ...base,
     outcome: "missed",
     decisions: taken,
-    rationale: taken.length
-      ? "You made this choice after the point where the cited guidance calls for it."
-      : "The choice was available and the story moved on without it.",
+    rationale: rule.dueByPlan
+      ? "The shaking went past the " +
+        formatTime(session.progress.plan.callAfterMin * 60) +
+        " in your plan and stopped before you called."
+      : taken.length
+        ? "You made this choice after the point where the cited guidance calls for it."
+        : "The choice was available and the story moved on without it.",
   };
 }
 
@@ -189,7 +243,7 @@ function judgeObservation(
       0,
       ...observed.map(({ startMs, endMs }) => endMs - startMs),
     );
-    if (longest >= MIN_CONFIRM_MS)
+    if (longest >= SUSTAINED_MS)
       return {
         ...base,
         outcome: "confirmed",
@@ -215,6 +269,14 @@ function judgeObservation(
         " of that time.",
     };
   const notSeen = rule.extent === "once" ? !observedMs : share <= 1 - MOSTLY;
+  if (rule.neverMissed)
+    return {
+      ...base,
+      outcome: "unable-to-verify",
+      rationale:
+        readableText +
+        " It did not see the whole change, which can happen when it was hidden or too quick to read. This is not counted as missed.",
+    };
   if (clear && notSeen && sameIdentity && opportunityComplete)
     return {
       ...base,
@@ -264,7 +326,8 @@ function judge(
   );
   const opportunityComplete = scenario.stages
     .filter(
-      ({ id, when }) => rule.stageIds.includes(id) && holds(when, progress),
+      ({ id, when }) =>
+        rule.stageIds.includes(id) && holds(when, scenario, progress),
     )
     .every(({ id }) =>
       visits.some(({ stageId, end }) => stageId === id && end),
@@ -285,7 +348,9 @@ function judge(
   const verdict =
     rule.kind === "observe"
       ? judgeObservation(rule, session, windows, opportunityComplete)
-      : judgeChoice(rule, session, opportunityComplete);
+      : rule.kind === "timer"
+        ? judgeTimer(rule, session, scenario, opportunityComplete)
+        : judgeChoice(rule, session, opportunityComplete);
   return {
     criterion,
     basis: rule.kind === "observe" ? "experimental" : "recorded-choice",
@@ -311,7 +376,16 @@ export function assess(
     sessionId: session.id,
     rulesVersion: ASSESSMENT_RULES_VERSION,
     criteria: protocol.criteria
-      .filter(({ when }) => holds(when, session.progress))
-      .map((criterion) => judge(criterion, session, scenario)),
+      .filter(({ when }) => holds(when, scenario, session.progress))
+      .map((criterion) =>
+        judge(
+          {
+            ...criterion,
+            label: fill(criterion.label, session.progress.plan),
+          },
+          session,
+          scenario,
+        ),
+      ),
   };
 }

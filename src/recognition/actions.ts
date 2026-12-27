@@ -11,6 +11,8 @@ export const ACTION_RULE_VERSION = "observable-actions-0.1";
 
 /** Image distance in torso lengths. An uncalibrated starting value that ignores depth. */
 const NEAR_TORSOS = 4;
+/** A reading must hold this long before it confirms anything or moves the story. */
+export const SUSTAINED_MS = 1000;
 const TRANSITION_WINDOW_MS = 10_000;
 
 export interface RecognitionSample {

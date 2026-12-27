@@ -8,12 +8,13 @@ import type {
   EvidenceBasis,
 } from "../contracts";
 import { UNCERTAINTY_LABELS } from "../recognition/labels";
+import { fill } from "../scenario/engine";
 import { SEIZURE_PROTOCOL } from "../scenario/protocol";
 import { SEIZURE_SCENARIO } from "../scenario/seizure-first-aid";
 import { momentAt, toSourceMs, toVideoSeconds } from "../session/replay";
 import { BASES, Basis, Outcome } from "./Outcome";
 import { Shell } from "./Shell";
-import { formatTime } from "./time";
+import { formatTime } from "../time";
 
 const LANES: { id: string; label: string }[] = [
   { id: "person-present", label: "Alex in view" },
@@ -139,6 +140,8 @@ export function Review({
     width: "calc(" + at(to) + " - " + at(from) + ")",
   });
   const clock = (ms: number) => formatTime(Math.max(0, ms - startMs) / 1000);
+  const actionLabel = (id: string) =>
+    fill(SEIZURE_SCENARIO.actions[id]!, progress.plan);
   const moment = momentAt(session, SEIZURE_SCENARIO, position);
   const storyline = SEIZURE_SCENARIO.storylines.find(
     ({ id }) => id === progress.storylineId,
@@ -156,6 +159,13 @@ export function Review({
                 dateStyle: "medium",
                 timeStyle: "short",
               })}
+            </p>
+            <p>
+              Your plan: call 911{" "}
+              {progress.plan.callAfterMin
+                ? "after " + formatTime(progress.plan.callAfterMin * 60)
+                : "as soon as a seizure starts"}
+              , contact {progress.plan.contact}.
             </p>
           </div>
           <div className="actions-row">
@@ -282,9 +292,9 @@ export function Review({
                         "Go to " +
                         clock(decision.time.timestampMs) +
                         ", " +
-                        SEIZURE_SCENARIO.actions[decision.actionId]
+                        actionLabel(decision.actionId)
                       }
-                      title={SEIZURE_SCENARIO.actions[decision.actionId]}
+                      title={actionLabel(decision.actionId)}
                       onClick={() => jump(decision.time.timestampMs)}
                     />
                   ))}
@@ -368,6 +378,7 @@ export function Review({
                       key={item.criterion.id}
                       item={item}
                       clock={clock}
+                      actionLabel={actionLabel}
                       jump={jump}
                     />
                   ))}
@@ -388,10 +399,12 @@ export function Review({
 function Finding({
   item,
   clock,
+  actionLabel,
   jump,
 }: {
   item: CriterionResult;
   clock: (ms: number) => string;
+  actionLabel: (id: string) => string;
   jump: (ms: number) => void;
 }) {
   const { criterion, coverage, decisions, evidence, windows } = item;
@@ -421,8 +434,8 @@ function Finding({
                   Go to {clock(decision.time.timestampMs)}
                 </button>
                 <span>
-                  You chose “{SEIZURE_SCENARIO.actions[decision.actionId]}” at
-                  story time {formatTime(decision.simulatedSec)}
+                  You chose “{actionLabel(decision.actionId)}” at story time{" "}
+                  {formatTime(decision.storySec)}
                 </span>
               </li>
             ))}

@@ -17,7 +17,7 @@ function reading(
   state: "observed" | "absent" | "unavailable",
   startMs: number,
   endMs: number,
-  { actionId = "side-lying", participantId = 1, segment = 1 } = {},
+  { actionId = "responder-near", participantId = 1, segment = 1 } = {},
 ): ActionEvidence {
   return {
     actionId,
@@ -34,13 +34,19 @@ function session(
   choices: Record<string, string[]>,
   {
     storyline = "brief",
+    callAfterMin = 5,
     evidence = [] as ActionEvidence[],
     stopAfter = Infinity,
   } = {},
 ): DrillSession {
   const at = (timestampMs: number) => ({ timestampMs, segment: 1 });
   let time = 0;
-  let progress = startScenario(scenario, storyline, at(0));
+  let progress = startScenario(
+    scenario,
+    storyline,
+    { callAfterMin, contact: "Sam" },
+    at(0),
+  );
   while (progress.status === "running") {
     const { stageId } = progress.visits.at(-1)!;
     for (const id of choices[stageId] ?? [])
@@ -79,12 +85,12 @@ function result(id: string, input: DrillSession) {
 describe("choices", () => {
   it("accepts the same objectives in a different order", () => {
     const first = session({
-      onset: ["note-time", "stay", "clear-area"],
+      onset: ["timer-start", "stay", "clear-area"],
       position: ["side-position", "cushion-head"],
     });
     const second = session({
       onset: ["stay"],
-      position: ["cushion-head", "clear-area", "side-position", "note-time"],
+      position: ["cushion-head", "clear-area", "side-position", "timer-start"],
     });
     for (const id of ["stay", "time", "clear-area", "side", "cushion-head"]) {
       expect(result(id, first).outcome).toBe("confirmed");
@@ -109,49 +115,85 @@ describe("choices", () => {
     expect(result("no-restraint", session({})).outcome).toBe("confirmed");
   });
 
-  it("applies the emergency call by storyline and by simulated time", () => {
-    const late = session(
-      { recovery: ["call-911"] },
-      { storyline: "prolonged" },
+  it("applies the emergency call by storyline and by the user's plan", () => {
+    // The fixture shakes for 30 s, so a plan of zero minutes is due and five is not.
+    const due = { storyline: "prolonged", callAfterMin: 0 };
+    const late = result("call-plan", session({ recovery: ["call-911"] }, due));
+    expect(late.outcome).toBe("missed");
+    expect(late.rationale).toContain("0:00 in your plan");
+    const early = result("call-plan", session({ onset: ["call-911"] }, due));
+    expect(early.outcome).toBe("confirmed");
+    expect(early.rationale).toContain("You called at 0:01");
+    expect(() => result("call-plan", session({}))).toThrow();
+    expect(result("call-plan", session({}, { callAfterMin: 0 })).outcome).toBe(
+      "missed",
     );
-    expect(result("call-five-minutes", late)).toMatchObject({
-      outcome: "missed",
-      rationale: expect.stringContaining("after the point"),
-    });
-    const early = session({ onset: ["call-911"] }, { storyline: "prolonged" });
-    expect(result("call-five-minutes", early).outcome).toBe("confirmed");
     const first = session(
       { recovery: ["call-911"] },
-      { storyline: "first-seizure" },
+      { storyline: "first-seizure", callAfterMin: 0 },
     );
     expect(result("call-first-seizure", first).outcome).toBe("confirmed");
-    expect(() => result("call-five-minutes", session({}))).toThrow();
+    expect(() => result("call-plan", first)).toThrow();
+  });
+
+  it("compares the timer with how long the shaking lasted", () => {
+    const timed = result(
+      "time",
+      session({ position: ["timer-start"], recovery: ["timer-stop"] }),
+    );
+    expect(timed.outcome).toBe("confirmed");
+    expect(timed.rationale).toContain("0:11 after the seizure began");
+    expect(timed.rationale).toContain("stopped it at 0:20");
+    expect(timed.rationale).toContain("The shaking lasted 0:30");
+  });
+
+  it("scores the contact named in the plan", () => {
+    const called = result(
+      "contact-plan",
+      session({ alert: ["offer-contact"] }),
+    );
+    expect(called.criterion.label).toBe("Offer to call Sam");
+    expect(called.outcome).toBe("confirmed");
+    expect(result("contact-plan", session({})).outcome).toBe("missed");
   });
 });
 
 describe("camera observations", () => {
-  // The brief storyline offers side-lying from 10 s to 30 s.
+  // Without the side choice, the stages after onset run from 10 s to 40 s.
   const judge = (...evidence: ActionEvidence[]) =>
-    result("seen-on-side", session({}, { evidence }));
+    result("seen-nearby", session({}, { evidence }));
+  const change = { actionId: "back-to-side" };
+  const judgeChange = (...evidence: ActionEvidence[]) =>
+    result("seen-back-to-side", session({}, { evidence }));
 
-  it("confirms a sustained reading and names its basis", () => {
-    const confirmed = judge(reading("observed", 14_000, 16_000));
-    expect(confirmed).toMatchObject({
-      outcome: "confirmed",
-      basis: "experimental",
-    });
-    expect(confirmed.evidence).toHaveLength(1);
-    expect(judge(reading("observed", 14_000, 14_500)).outcome).toBe(
-      "unable-to-verify",
-    );
+  it("confirms the back-to-side change from a sustained reading only", () => {
+    expect(
+      judgeChange(reading("observed", 14_000, 16_000, change)),
+    ).toMatchObject({ outcome: "confirmed", basis: "experimental" });
+    expect(
+      judgeChange(reading("observed", 14_000, 14_500, change)).outcome,
+    ).toBe("unable-to-verify");
   });
 
-  it("misses only with clear coverage of the whole opportunity", () => {
-    const missed = judge(reading("absent", 10_000, 30_000));
+  it("does not accept side-lying without the change, and never calls it missed", () => {
+    expect(
+      judgeChange(
+        reading("observed", 10_000, 40_000, { actionId: "side-lying" }),
+      ).outcome,
+    ).toBe("unable-to-verify");
+    const clearView = judgeChange(reading("absent", 10_000, 40_000, change));
+    expect(clearView.coverage!.readableMs).toBe(30_000);
+    expect(clearView.outcome).toBe("unable-to-verify");
+    expect(clearView.rationale).toContain("not counted as missed");
+    expect(judgeChange().outcome).toBe("unable-to-verify");
+  });
+
+  it("misses distance only with clear coverage of the whole opportunity", () => {
+    const missed = judge(reading("absent", 10_000, 40_000));
     expect(missed.outcome).toBe("missed");
     expect(missed.coverage).toEqual({
-      windowMs: 20_000,
-      readableMs: 20_000,
+      windowMs: 30_000,
+      readableMs: 30_000,
       longestGapMs: 0,
     });
   });
@@ -161,14 +203,14 @@ describe("camera observations", () => {
       outcome: "unable-to-verify",
       coverage: { readableMs: 0 },
     });
-    expect(judge(reading("absent", 10_000, 18_000)).outcome).toBe(
+    expect(judge(reading("absent", 10_000, 28_000)).outcome).toBe(
       "unable-to-verify",
     );
-    // 85% readable, with one three-second blind spot.
+    // 90% readable, with one three-second blind spot across a stage boundary.
     const gap = judge(
       reading("absent", 10_000, 18_000),
       reading("unavailable", 18_000, 21_000),
-      reading("absent", 21_000, 30_000),
+      reading("absent", 21_000, 40_000),
     );
     expect(gap.outcome).toBe("unable-to-verify");
     expect(gap.rationale).toContain("orientation unresolved");
@@ -176,46 +218,40 @@ describe("camera observations", () => {
   });
 
   it("never misses when identity or tracking segment changed", () => {
-    for (const change of [{ participantId: 2 }, { segment: 2 }])
+    for (const other of [{ participantId: 2 }, { segment: 2 }])
       expect(
         judge(
           reading("absent", 10_000, 20_000),
-          reading("absent", 20_000, 30_000, change),
+          reading("absent", 20_000, 40_000, other),
         ).outcome,
       ).toBe("unable-to-verify");
   });
 
   it("ignores evidence outside the stage and an unfinished opportunity", () => {
-    expect(judge(reading("observed", 0, 9000)).outcome).toBe(
-      "unable-to-verify",
-    );
+    expect(judge(reading("absent", 0, 9000)).outcome).toBe("unable-to-verify");
     const stopped = session(
       {},
       { stopAfter: 3, evidence: [reading("absent", 10_000, 22_000)] },
     );
-    expect(result("seen-on-side", stopped).outcome).toBe("unable-to-verify");
+    expect(result("seen-nearby", stopped).outcome).toBe("unable-to-verify");
   });
 
   it("reports mixed distance readings as unable to verify", () => {
-    const near = { actionId: "responder-near" };
-    const outcome = (...evidence: ActionEvidence[]) =>
-      result("seen-nearby", session({}, { evidence })).outcome;
-    expect(outcome(reading("observed", 10_000, 30_000, near))).toBe(
+    expect(judge(reading("observed", 10_000, 40_000)).outcome).toBe(
       "confirmed",
     );
     expect(
-      outcome(
-        reading("observed", 10_000, 20_000, near),
-        reading("absent", 20_000, 30_000, near),
-      ),
+      judge(
+        reading("observed", 10_000, 25_000),
+        reading("absent", 25_000, 40_000),
+      ).outcome,
     ).toBe("unable-to-verify");
-    expect(outcome(reading("absent", 10_000, 30_000, near))).toBe("missed");
   });
 
   it("keeps physical technique unverified whatever was seen or chosen", () => {
     const input = session(
       { position: ["side-position"] },
-      { evidence: [reading("observed", 10_000, 30_000)] },
+      { evidence: [reading("observed", 10_000, 40_000, change)] },
     );
     for (const id of ["technique-side", "technique-space"])
       expect(result(id, input)).toMatchObject({

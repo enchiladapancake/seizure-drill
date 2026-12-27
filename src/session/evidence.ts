@@ -78,6 +78,11 @@ export class EvidenceCollector {
     }
   }
 
+  /** The reading that is still going on for one recognizer. */
+  current(actionId: string) {
+    return this.open.get(actionId);
+  }
+
   finish(): ActionEvidence[] {
     this.closeAll();
     return this.closed.toSorted((a, b) => a.time.startMs - b.time.startMs);

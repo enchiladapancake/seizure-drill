@@ -1,12 +1,19 @@
 import type { ProtocolDefinition } from "../contracts";
 
+const WHILE_SHAKING = [
+  "onset",
+  "position",
+  "on-side",
+  "still-shaking",
+] as const;
+
 /**
  * Quotes are copied from the cited sources. Change a quote, criterion or rule only
  * after rereading the source, then raise the version and the check date.
  */
 export const SEIZURE_PROTOCOL: ProtocolDefinition = {
   id: "seizure-first-aid",
-  version: "1.0.0",
+  version: "1.1.0",
   title: "Standard seizure first aid",
   review: {
     clinical: "not-reviewed",
@@ -68,7 +75,7 @@ export const SEIZURE_PROTOCOL: ProtocolDefinition = {
         kind: "choose",
         actionIds: ["stay", "stay-until-alert"],
         contradictedBy: ["leave"],
-        stageIds: ["onset", "position", "five-minutes", "recovery"],
+        stageIds: [...WHILE_SHAKING, "recovery"],
       },
       references: [
         { sourceId: "cdc", quote: "Stay with the person." },
@@ -83,9 +90,10 @@ export const SEIZURE_PROTOCOL: ProtocolDefinition = {
       id: "time",
       label: "Time the seizure",
       rule: {
-        kind: "choose",
-        actionIds: ["note-time"],
-        stageIds: ["onset", "position"],
+        kind: "timer",
+        startId: "timer-start",
+        stopId: "timer-stop",
+        stageIds: [...WHILE_SHAKING],
       },
       references: [
         {
@@ -105,7 +113,7 @@ export const SEIZURE_PROTOCOL: ProtocolDefinition = {
       rule: {
         kind: "choose",
         actionIds: ["clear-area"],
-        stageIds: ["onset", "position"],
+        stageIds: ["onset", "position", "on-side"],
       },
       references: [
         {
@@ -145,7 +153,7 @@ export const SEIZURE_PROTOCOL: ProtocolDefinition = {
       rule: {
         kind: "choose",
         actionIds: ["cushion-head"],
-        stageIds: ["position"],
+        stageIds: ["position", "on-side"],
       },
       references: [
         {
@@ -162,7 +170,7 @@ export const SEIZURE_PROTOCOL: ProtocolDefinition = {
       rule: {
         kind: "choose",
         actionIds: ["loosen-neck"],
-        stageIds: ["position"],
+        stageIds: ["position", "on-side"],
       },
       references: [
         {
@@ -172,13 +180,14 @@ export const SEIZURE_PROTOCOL: ProtocolDefinition = {
       ],
     },
     {
-      id: "call-five-minutes",
-      label: "Call 911 by the time the seizure passes five minutes",
-      when: { storylines: ["prolonged"] },
+      id: "call-plan",
+      label: "Call 911 when your plan says to",
+      when: { storylines: ["prolonged", "brief"], callDue: true },
       rule: {
         kind: "choose",
+        dueByPlan: true,
         actionIds: ["call-911"],
-        stageIds: ["onset", "position", "five-minutes"],
+        stageIds: [...WHILE_SHAKING],
       },
       references: [
         { sourceId: "cdc", quote: "The seizure lasts longer than 5 minutes." },
@@ -193,7 +202,7 @@ export const SEIZURE_PROTOCOL: ProtocolDefinition = {
       rule: {
         kind: "choose",
         actionIds: ["call-911"],
-        stageIds: ["onset", "position", "recovery"],
+        stageIds: [...WHILE_SHAKING, "recovery"],
       },
       references: [
         { sourceId: "cdc", quote: "Has never had a seizure before." },
@@ -210,7 +219,7 @@ export const SEIZURE_PROTOCOL: ProtocolDefinition = {
       rule: {
         kind: "avoid",
         actionIds: ["hold-still"],
-        stageIds: ["onset", "position", "five-minutes"],
+        stageIds: ["onset", "position", "still-shaking"],
       },
       references: [
         {
@@ -230,7 +239,7 @@ export const SEIZURE_PROTOCOL: ProtocolDefinition = {
       rule: {
         kind: "avoid",
         actionIds: ["object-in-mouth", "offer-water"],
-        stageIds: ["position", "five-minutes", "recovery"],
+        stageIds: ["position", "still-shaking", "recovery"],
       },
       references: [
         {
@@ -255,7 +264,7 @@ export const SEIZURE_PROTOCOL: ProtocolDefinition = {
       label: "Support them once they are alert",
       rule: {
         kind: "choose",
-        actionIds: ["sit-safely", "explain", "offer-contact"],
+        actionIds: ["sit-safely", "explain"],
         stageIds: ["alert"],
       },
       references: [
@@ -268,6 +277,17 @@ export const SEIZURE_PROTOCOL: ProtocolDefinition = {
           sourceId: "cdc",
           quote: "Once they are alert, comfort them and explain what happened.",
         },
+      ],
+    },
+    {
+      id: "contact-plan",
+      label: "Offer to call {contact}",
+      rule: {
+        kind: "choose",
+        actionIds: ["offer-contact"],
+        stageIds: ["alert"],
+      },
+      references: [
         {
           sourceId: "cdc",
           quote:
@@ -282,18 +302,19 @@ export const SEIZURE_PROTOCOL: ProtocolDefinition = {
         kind: "observe",
         actionId: "responder-near",
         extent: "throughout",
-        stageIds: ["position", "five-minutes", "recovery"],
+        stageIds: ["position", "on-side", "still-shaking", "recovery"],
       },
       references: [{ sourceId: "cdc", quote: "Stay with the person." }],
     },
     {
-      id: "seen-on-side",
-      label: "Alex seen lying on their side",
+      id: "seen-back-to-side",
+      label: "Alex seen moving from back to side",
       rule: {
         kind: "observe",
-        actionId: "side-lying",
+        actionId: "back-to-side",
         extent: "once",
-        stageIds: ["position", "five-minutes", "recovery"],
+        neverMissed: true,
+        stageIds: ["position", "on-side", "still-shaking", "recovery"],
       },
       references: [
         {

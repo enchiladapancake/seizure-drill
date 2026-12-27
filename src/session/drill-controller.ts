@@ -1,4 +1,6 @@
 import type {
+  ActionEvidence,
+  ActionPlan,
   DrillProgress,
   DrillSession,
   ParticipantRole,
@@ -13,9 +15,17 @@ import {
   LabController,
 } from "../media/lab-controller";
 import type { LabState } from "../media/lab-controller";
-import { ACTION_RULE_VERSION } from "../recognition/actions";
+import { ACTION_RULE_VERSION, SUSTAINED_MS } from "../recognition/actions";
 import { POSTURE_RULE_VERSION } from "../recognition/posture";
-import { advance, choose, endEarly, startScenario } from "../scenario/engine";
+import {
+  advance,
+  awaitedCue,
+  choose,
+  endEarly,
+  skipAhead,
+  startScenario,
+  tick,
+} from "../scenario/engine";
 import { EvidenceCollector } from "./evidence";
 import { SessionRecorder } from "./recorder";
 
@@ -26,6 +36,9 @@ export interface DrillState {
   lab: LabState;
   progress: DrillProgress | null;
   startMs: number;
+  now: SessionTime;
+  /** Live reading for the change the story is waiting to see. */
+  watching: { change?: ActionEvidence; posture?: ActionEvidence } | null;
   recording: "off" | "on" | "failed";
 }
 
@@ -34,6 +47,8 @@ export function initialDrillState(): DrillState {
     lab: initialLabState(),
     progress: null,
     startMs: 0,
+    now: { segment: 0, timestampMs: 0 },
+    watching: null,
     recording: "off",
   };
 }
@@ -77,7 +92,7 @@ export class DrillController {
       this.roles.push({ participantId, role, time: this.readClock() });
   }
 
-  begin(storylineId: string, record: boolean) {
+  begin(storylineId: string, plan: ActionPlan, record: boolean) {
     const stream = this.lab.cameraStream;
     if (this.state.progress || !stream || this.state.lab.phase === "opening")
       return;
@@ -90,8 +105,9 @@ export class DrillController {
       ruleVersion: POSTURE_RULE_VERSION + " + " + ACTION_RULE_VERSION,
     });
     this.patch({
-      progress: startScenario(this.scenario, storylineId, at),
+      progress: startScenario(this.scenario, storylineId, plan, at),
       startMs: at.timestampMs,
+      now: at,
       recording: record ? "on" : "off",
     });
     if (record) {
@@ -117,6 +133,14 @@ export class DrillController {
     const next = advance(this.scenario, progress, this.readClock());
     this.patch({ progress: next });
     if (next.status === "completed") void this.finish(null);
+  }
+
+  skipAhead() {
+    const { progress } = this.state;
+    if (progress)
+      this.patch({
+        progress: skipAhead(this.scenario, progress, this.readClock()),
+      });
   }
 
   /** Ends the rehearsal and keeps what was collected for review. */
@@ -150,9 +174,32 @@ export class DrillController {
       );
     }
     this.lastFrameMs = lab.frameMs;
+    this.moveStory();
     if (this.now.timestampMs - this.state.startMs > MAX_SESSION_MS)
       void this.finish("The rehearsal reached the 15 minute limit.");
   };
+
+  /** Lets the clock and the camera move the story on. */
+  private moveStory() {
+    const { collector, scenario } = this;
+    if (!collector || !this.state.progress) return;
+    const now = this.readClock();
+    let progress = tick(scenario, this.state.progress, now);
+    const cue = awaitedCue(scenario, progress);
+    const change = cue ? collector.current(cue) : undefined;
+    if (
+      change?.state === "observed" &&
+      change.time.endMs - change.time.startMs >= SUSTAINED_MS
+    )
+      progress = advance(scenario, progress, now, "camera");
+    this.patch({
+      progress,
+      now,
+      watching: awaitedCue(scenario, progress)
+        ? { change, posture: collector.current("side-lying") }
+        : null,
+    });
+  }
 
   /** The source clock drops to zero when the camera closes, so keep the last reading. */
   private readClock(): SessionTime {

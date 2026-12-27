@@ -110,8 +110,8 @@ export interface InteractiveDecision {
   stageId: string;
   actionId: string;
   time: SessionTime;
-  /** Position on the story's clock, separate from real elapsed time. */
-  simulatedSec: number;
+  /** Position on the story's clock: real elapsed time plus anything skipped. */
+  storySec: number;
   /** The role the choice was entered for. The app cannot tell who used the screen. */
   role: ParticipantRole;
 }
@@ -136,7 +136,16 @@ export interface ProtocolSource {
 
 export type CriterionRule =
   | {
+      /** Starting a real timer. The rationale compares it with the shaking. */
+      kind: "timer";
+      startId: string;
+      stopId: string;
+      stageIds: readonly string[];
+    }
+  | {
       kind: "choose";
+      /** The user's action plan sets when this is due. */
+      dueByPlan?: true;
       /** Any one of these satisfies the criterion. */
       actionIds: readonly string[];
       /** Choosing any of these contradicts it. */
@@ -149,6 +158,8 @@ export type CriterionRule =
       actionId: string;
       /** "once" needs one sustained interval. "throughout" needs most of the readable time. */
       extent: "once" | "throughout";
+      /** Set when not seeing it proves nothing, so it can never be missed. */
+      neverMissed?: true;
       stageIds: readonly string[];
     }
   | { kind: "unsupported"; reason: string };
@@ -179,6 +190,15 @@ export interface Condition {
   storylines?: readonly string[];
   chosen?: string;
   notChosen?: string;
+  /** Holds when the shaking lasts past the call time in the action plan. */
+  callDue?: true;
+}
+
+/** Entered and confirmed by the user. The app never suggests or checks its content. */
+export interface ActionPlan {
+  /** Whole minutes of shaking before calling 911. Zero means straight away. */
+  callAfterMin: number;
+  contact: string;
 }
 
 export interface ScenarioStage {
@@ -188,9 +208,12 @@ export interface ScenarioStage {
   /** The first entry whose condition holds is used. */
   openings: readonly {
     when?: Condition;
-    simulatedSec: number;
     narration: string;
   }[];
+  /** The camera can end this stage by seeing the behavior after the choice is made. */
+  cue?: { afterChoosing: string; evidenceActionId: string };
+  /** Ends by itself when the shaking stops. */
+  endsWithShaking?: true;
   staging: Readonly<Record<ParticipantRole, string>>;
   actionIds: readonly string[];
 }
@@ -201,7 +224,12 @@ export interface ScenarioDefinition {
   protocol: Pick<ProtocolDefinition, "id" | "version">;
   title: string;
   summary: string;
-  storylines: readonly { id: string; title: string; description: string }[];
+  storylines: readonly {
+    id: string;
+    title: string;
+    description: string;
+    shakingStopsSec: (plan: ActionPlan) => number;
+  }[];
   actions: Readonly<Record<string, string>>;
   stages: readonly ScenarioStage[];
 }
@@ -210,11 +238,17 @@ export interface StageVisit {
   stageId: string;
   start: SessionTime;
   end: SessionTime | null;
-  simulatedSec: number;
+  /** What ended the stage. */
+  endedBy: "user" | "camera" | "clock" | null;
+  /** Story clock at the start of the stage. */
+  storySec: number;
 }
 
 export interface DrillProgress {
   storylineId: string;
+  plan: ActionPlan;
+  /** Story time jumped over with the skip control. */
+  skippedSec: number;
   status: "running" | "completed" | "ended-early";
   visits: readonly StageVisit[];
   decisions: readonly InteractiveDecision[];

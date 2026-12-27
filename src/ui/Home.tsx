@@ -75,7 +75,10 @@ export function Home({ session }: { session: DrillSession | null }) {
               </div>
               <div>
                 <dt>You need</dt>
-                <dd>A mat, open floor space and a camera that sees it all.</dd>
+                <dd>
+                  A mat, open floor space, a camera that sees it all, and the
+                  call time and contact from an action plan.
+                </dd>
               </div>
             </dl>
           </section>

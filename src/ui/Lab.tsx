@@ -38,7 +38,7 @@ import { Overlay } from "./Overlay";
 import type { OverlaySettings } from "./Overlay";
 import { Participants } from "./Participants";
 import { PostureControls } from "./PostureControls";
-import { formatTime } from "./time";
+import { formatTime } from "../time";
 
 const HIDE_TRACKING = {
   participants: [],

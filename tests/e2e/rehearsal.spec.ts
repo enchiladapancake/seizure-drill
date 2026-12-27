@@ -81,6 +81,9 @@ async function openCamera(
     .getByRole("checkbox")
     .all())
     await box.check();
+  await page.getByRole("combobox", { name: /Call 911/ }).selectOption("5");
+  await page.getByLabel("Who to contact").fill("Sam");
+  await page.getByRole("checkbox", { name: /entered this plan/ }).check();
   if (record)
     await page.getByRole("checkbox", { name: /Record video/ }).check();
   await page.getByRole("button", { name: "Continue to camera" }).click();
@@ -125,26 +128,41 @@ test("completes a recorded rehearsal and replays the moment behind a result", as
     page.getByRole("heading", { name: "The seizure starts" }),
   ).toBeFocused();
   await page.getByRole("button", { name: "Stay with Alex" }).click();
+  const timer = page.getByRole("timer", { name: "Your timer" });
   await page.waitForTimeout(1500);
+  await expect(timer).toHaveText("0:00");
   const chosenAt = await page
-    .getByRole("button", { name: "Check the clock" })
+    .getByRole("button", { name: "Start the timer" })
     .evaluate((button: HTMLButtonElement) => {
       button.click();
       return performance.now();
     });
+  await expect(timer).toHaveText("0:02", { timeout: 3500 });
   await page.getByRole("button", { name: "Continue the story" }).click();
 
-  await expect(page.getByText("0:40", { exact: true })).toBeVisible();
-  await page.waitForTimeout(1200);
+  // The story waits for the camera and then moves on without a click.
+  await page.getByRole("button", { name: "onto their side" }).click();
+  await expect(page.getByText("Camera reads: lying on back.")).toBeVisible();
   await page.evaluate((poses) => {
     window.syntheticPoses = poses;
   }, ON_SIDE);
-  await page.getByRole("button", { name: "onto their side" }).click();
-  await page.waitForTimeout(2200);
+  await expect(
+    page.getByRole("heading", { name: "Alex is on their side" }),
+  ).toBeVisible();
+  await expect(page.getByText("The camera saw Alex move")).toBeVisible();
   await page.getByRole("button", { name: "Continue the story" }).click();
+
+  // Skipping moves the timer and stops short, then real time ends the shaking.
+  await page.getByRole("button", { name: /Skip ahead/ }).click();
+  await expect(timer).toHaveText(/^1:/);
+  await page.getByRole("button", { name: /Skip ahead/ }).click();
+  await expect(
+    page.getByRole("heading", { name: "The shaking stops" }),
+  ).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("button", { name: "Stop the timer" }).click();
   await page.getByRole("button", { name: "Give Alex some water" }).click();
   await page.getByRole("button", { name: "Continue the story" }).click();
-  await page.getByRole("button", { name: "Comfort Alex" }).click();
+  await page.getByRole("button", { name: "Offer to call Sam" }).click();
   await page.getByRole("button", { name: "Finish and review" }).click();
 
   await expect(
@@ -157,7 +175,8 @@ test("completes a recorded rehearsal and replays the moment behind a result", as
     ["Cushion their head", "Missed"],
     ["Keep everything out of their mouth", "Missed"],
     ["Avoid holding the person down", "Confirmed"],
-    ["Alex seen lying on their side", "Confirmed"],
+    ["Offer to call Sam", "Confirmed"],
+    ["Alex seen moving from back to side", "Confirmed"],
     ["Side-position technique and a clear airway", "Unable to verify"],
   ] as const)
     await expect(finding(page, label).locator("summary")).toContainText(
@@ -168,7 +187,8 @@ test("completes a recorded rehearsal and replays the moment behind a result", as
   const timed = finding(page, "Time the seizure");
   await timed.locator("summary").click();
   await expect(timed).toContainText("Centers for Disease Control");
-  await timed.getByRole("button", { name: /Go to/ }).click();
+  await expect(timed).toContainText("The shaking lasted 2:0");
+  await timed.getByRole("button", { name: /Go to/ }).first().click();
   const video = page.getByLabel("Rehearsal recording");
   await expect(video).toHaveJSProperty("seeking", false);
   await expect
@@ -177,12 +197,11 @@ test("completes a recorded rehearsal and replays the moment behind a result", as
   await expect(page.locator(".moment")).toContainText("The seizure starts");
   await expect(page.locator(".moment")).toContainText("Lying on back");
 
-  const side = finding(page, "Alex seen lying on their side");
+  const side = finding(page, "Alex seen moving from back to side");
   await side.locator("summary").click();
   await side
     .getByRole("listitem")
-    .filter({ hasText: "Lying on side" })
-    .first()
+    .filter({ hasText: "Moved from back to side" })
     .getByRole("button")
     .click();
   await expect(page.locator(".moment")).toContainText("Lying on side");
@@ -221,12 +240,9 @@ test("reports unable to verify without roles, recording or a finished story", as
   for (const [label, outcome] of [
     ["Avoid holding the person down", "Missed"],
     ["Time the seizure", "Unable to verify"],
-    [
-      "Call 911 by the time the seizure passes five minutes",
-      "Unable to verify",
-    ],
+    ["Call 911 when your plan says to", "Unable to verify"],
     ["Responder seen near Alex", "Unable to verify"],
-    ["Alex seen lying on their side", "Unable to verify"],
+    ["Alex seen moving from back to side", "Unable to verify"],
   ] as const)
     await expect(finding(page, label).locator("summary")).toContainText(
       outcome,
@@ -293,11 +309,9 @@ test("@inference runs the rehearsal on real MediaPipe output with nobody in view
   await expect(start).toBeEnabled({ timeout: 40_000 });
   await start.click();
   await page.waitForTimeout(1500);
-  for (let stage = 0; stage < 3; stage++) {
-    await page.getByRole("button", { name: "Continue the story" }).click();
-    await page.waitForTimeout(2500);
-  }
-  await page.getByRole("button", { name: "Finish and review" }).click();
+  await page.getByRole("button", { name: "Continue the story" }).click();
+  await page.waitForTimeout(4000);
+  await page.getByRole("button", { name: "Stop rehearsal" }).click();
   // Real readings arrived, and an empty room never becomes a miss.
   await page.getByRole("button", { name: "Alex is on the floor" }).click();
   await page.getByLabel("Replay position").press("PageUp");
@@ -306,7 +320,7 @@ test("@inference runs the rehearsal on real MediaPipe output with nobody in view
   );
   for (const label of [
     "Responder seen near Alex",
-    "Alex seen lying on their side",
+    "Alex seen moving from back to side",
   ])
     await expect(finding(page, label).locator("summary")).toContainText(
       "Unable to verify",
