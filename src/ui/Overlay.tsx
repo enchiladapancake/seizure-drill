@@ -58,12 +58,14 @@ export function Overlay({
   height,
   settings,
   markers,
+  noun = "Track",
 }: {
   tracking: TrackingFrame;
   width: number;
   height: number;
   settings: OverlaySettings;
   markers?: readonly (ImagePoint & { label: string })[];
+  noun?: string;
 }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const draw = useRef<() => void>(() => {});
@@ -156,7 +158,8 @@ export function Overlay({
               track.identity === "continuous"
                 ? trackColor(track.id)
                 : "#f4bd83",
-              "Track " +
+              noun +
+                " " +
                 track.id +
                 (track.identity === "continuous" ? "" : " · provisional"),
             );
@@ -179,7 +182,7 @@ export function Overlay({
       }
     };
     draw.current();
-  }, [tracking, width, height, settings, markers]);
+  }, [tracking, width, height, settings, markers, noun]);
 
   return <canvas aria-hidden="true" className="overlay" ref={ref} />;
 }

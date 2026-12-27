@@ -27,7 +27,7 @@ for (const model of ["lite", "full", "heavy"] as const) {
           externalRequests.push(url.origin);
       });
 
-      await page.goto("/");
+      await page.goto("/#/lab");
       await page.getByLabel("Compute backend").selectOption(compute);
       await page.getByRole("radio", { name: model, exact: true }).check();
       const started = performance.now();

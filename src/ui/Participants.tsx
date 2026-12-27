@@ -1,26 +1,12 @@
 import { Users, UserRound } from "lucide-react";
-import type {
-  ParticipantRole,
-  ParticipantTrack,
-  Posture,
-  Uncertainty,
-} from "../contracts";
+import type { ParticipantRole, ParticipantTrack, Posture } from "../contracts";
+import { UNCERTAINTY_LABELS } from "../recognition/labels";
 import { trackColor } from "./Overlay";
 
 const POSTURES: Record<Posture, string> = {
   standing: "Standing",
   supine: "Supine",
   "side-lying": "Side-lying",
-};
-
-const REASONS: Record<Uncertainty, string> = {
-  "insufficient-landmarks": "Insufficient landmarks",
-  "unresolved-orientation": "Orientation unresolved",
-  "accumulating-evidence": "Gathering evidence",
-  "identity-ambiguous": "Identity ambiguous",
-  "identity-unconfirmed": "Tracking location only",
-  "stale-observation": "Observation expired",
-  "not-observed": "Out of view",
 };
 
 export function Participants({
@@ -131,7 +117,9 @@ export function Participants({
                 </strong>
               </div>
               {track.posture.kind === "uncertain" && (
-                <p className="track-reason">{REASONS[track.posture.reason]}</p>
+                <p className="track-reason">
+                  {UNCERTAINTY_LABELS[track.posture.reason]}
+                </p>
               )}
             </li>
           ))}

@@ -9,7 +9,7 @@ export const emptyClip = fileURLToPath(
 );
 
 export async function openEvaluation(page: Page) {
-  await page.goto("/");
+  await page.goto("/#/lab");
   await page.getByRole("button", { name: "Evaluation mode" }).click();
   await page.getByLabel("Local video file").setInputFiles(emptyClip);
   await expect(

@@ -21,6 +21,10 @@ export interface LabState {
   retryable: boolean;
   backend: Pick<ActiveProvider, "delegate" | "execution" | "note"> | null;
   tracking: TrackingFrame;
+  /** Increases whenever tracking restarts, so identities never carry across. */
+  segment: number;
+  /** Source time of the frame behind the current tracks. */
+  frameMs: number | null;
   metrics: Metrics;
   detections: number | null;
   width: number;
@@ -63,6 +67,8 @@ export function initialLabState(): LabState {
     retryable: false,
     backend: null,
     tracking: NO_TRACKS,
+    segment: 0,
+    frameMs: null,
     metrics: emptyMetrics(),
     detections: null,
     width: 0,
@@ -89,6 +95,7 @@ export class LabController {
   private postureSettings = DEFAULT_POSTURE;
   private state = initialLabState();
   private generation = 0;
+  private segment = 0;
   private run: AbortController | null = null;
   private backend: ActiveProvider | null = null;
   private cancelFrame: (() => void) | null = null;
@@ -294,6 +301,10 @@ export class LabController {
     });
   }
 
+  get cameraStream() {
+    return this.source.cameraStream;
+  }
+
   stop() {
     this.generation++;
     this.cancelAnalysis();
@@ -462,6 +473,8 @@ export class LabController {
       phase: "loading",
       backend: null,
       tracking: NO_TRACKS,
+      segment: ++this.segment,
+      frameMs: null,
       metrics: emptyMetrics(),
       detections: null,
       error: null,
@@ -596,6 +609,7 @@ export class LabController {
           }
           this.patch({
             tracking,
+            frameMs: timestampMs,
             metrics,
             detections: result.detections.length,
             width,

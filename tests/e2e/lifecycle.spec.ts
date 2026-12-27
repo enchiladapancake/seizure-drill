@@ -1,58 +1,11 @@
 import { expect, test } from "@playwright/test";
-import type { Page } from "@playwright/test";
 import { fileURLToPath } from "node:url";
-import { detection } from "../fixtures/landmarks";
 import { openEvaluation, readReport } from "./evaluation-fixture";
-import type {
-  WorkerReply,
-  WorkerRequest,
-} from "../../src/vision/worker-protocol";
+import { installSyntheticWorker } from "./synthetic-worker";
 
 const clip = fileURLToPath(
   new URL("../fixtures/color-bars.webm", import.meta.url),
 );
-
-async function installSyntheticWorker(page: Page, gpuFails = false) {
-  await page.addInitScript(
-    ({ poses, gpuFails }) => {
-      class SyntheticWorker {
-        onmessage: ((event: { data: WorkerReply }) => void) | null = null;
-        terminated = false;
-        frames = 0;
-
-        postMessage(request: WorkerRequest) {
-          if (this.terminated) throw new Error("Worker was already terminated");
-          if (request.type === "init") {
-            const reply: WorkerReply =
-              gpuFails && request.config.delegate === "GPU"
-                ? { type: "error", message: "Synthetic GPU failure" }
-                : { type: "ready" };
-            setTimeout(() => {
-              if (!this.terminated) this.onmessage?.({ data: reply });
-            }, 30);
-          } else {
-            const detections = this.frames++ % 2 ? [...poses].reverse() : poses;
-            setTimeout(() => {
-              if (!this.terminated)
-                this.onmessage?.({
-                  data: {
-                    type: "result",
-                    result: { detections, inferenceMs: 5 },
-                  },
-                });
-            }, 12);
-          }
-        }
-
-        terminate() {
-          this.terminated = true;
-        }
-      }
-      Object.defineProperty(window, "Worker", { value: SyntheticWorker });
-    },
-    { poses: [detection(0.29), detection(0.65)], gpuFails },
-  );
-}
 
 test("plays local video, tracks two synthetic participants, seeks and stops", async ({
   page,
@@ -65,7 +18,7 @@ test("plays local video, tracks two synthetic participants, seeks and stops", as
       revoke(url);
     };
   });
-  await page.goto("/");
+  await page.goto("/#/lab");
   await expect(page.getByRole("heading", { name: "Vision Lab" })).toBeVisible();
   await page.getByLabel("Local video file").setInputFiles(clip);
   await expect(page.getByTestId("pose-count")).toHaveText("2");
@@ -119,7 +72,7 @@ test("starts a camera stream, switches to CPU when GPU fails and releases camera
       return stream;
     };
   });
-  await page.goto("/");
+  await page.goto("/#/lab");
   await page.getByRole("button", { name: "Enable webcam" }).click();
   await expect(page.getByText("CPU · Worker", { exact: true })).toBeVisible();
   await expect(
@@ -141,7 +94,7 @@ test("reports denied permission and an undecodable clip, then recovers", async (
       throw new DOMException("Test permission denied", "NotAllowedError");
     };
   });
-  await page.goto("/");
+  await page.goto("/#/lab");
   await page.getByRole("button", { name: "Enable webcam" }).click();
   await expect(page.getByRole("alert")).toContainText(
     "Camera permission denied",
@@ -178,7 +131,7 @@ test("releases a camera stream that resolves after Stop", async ({ page }) => {
         );
       });
   });
-  await page.goto("/");
+  await page.goto("/#/lab");
   await page.getByRole("button", { name: "Enable webcam" }).click();
   await expect(page.getByText("Waiting for input")).toBeVisible();
   await page.getByRole("button", { name: "Stop input" }).click();
@@ -191,7 +144,7 @@ test("releases a camera stream that resolves after Stop", async ({ page }) => {
 
 test("keeps a usable layout at a narrow viewport", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 800 });
-  await page.goto("/");
+  await page.goto("/#/lab");
   await expect(page.getByRole("button", { name: "Open video" })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
     375,

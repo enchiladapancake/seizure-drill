@@ -49,6 +49,10 @@ export class MediaSource {
     this.video.srcObject = stream;
   }
 
+  get cameraStream() {
+    return this.stream;
+  }
+
   close() {
     this.generation++;
     this.video.pause();

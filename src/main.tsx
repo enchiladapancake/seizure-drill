@@ -1,10 +1,12 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { Lab } from "./ui/Lab";
+import "@fontsource-variable/atkinson-hyperlegible-next";
+import { App } from "./ui/App";
 import "./style.css";
+import "./ui/rehearsal.css";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <Lab />
+    <App />
   </StrictMode>,
 );

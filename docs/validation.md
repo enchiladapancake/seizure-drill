@@ -1,4 +1,6 @@
-# Phase 1.5 validation
+# Vision Lab validation
+
+This protocol measures the vision pipeline. For what the rehearsal app still needs, see [rehearsal status](rehearsal.md).
 
 Use consenting adults in safely staged posture demonstrations. Never record an actual seizure or add simulated convulsions, forced movement, or medical technique. Agree on who can view the clips and when to delete them. Keep recordings and timestamped labels in `private-evaluation/`, which ignores its contents in Git.
 
@@ -24,7 +26,7 @@ npm run models
 npm run dev
 ```
 
-1. Open [Vision Lab](http://127.0.0.1:5173/), select **Evaluation mode**, and **Open video**. Annotation playback hides model predictions.
+1. Open [Vision Lab](http://127.0.0.1:5173/#/lab), select **Evaluation mode**, and **Open video**. Annotation playback hides model predictions.
 2. Scrub to a known checkpoint and select **New checkpoint**. Click the center of each visible torso in the video preview or enter percentages measured from the top-left of the image. Choose the subject letter and posture, then select **Set participant**. Repeat for everyone visible. Select **Save checkpoint**. If nobody is visible, select **Save as no visible people**. Use **Unknown posture** when the person is visible but the posture cannot be judged.
 3. Place checkpoints every second during a hold and every 0.35–0.5 seconds near a crossing, reappearance, or transition. Keep one checkpoint before and one after every challenge. A fully hidden or off-screen participant is omitted from the visible set. Each checkpoint represents the complete visible set, and the shortest accepted spacing is 301 ms.
 4. Select **Save private labels** and save the JSON beside the clip in `private-evaluation/`. Use **Import labels** when reopening the same file. Vision Lab verifies byte size, dimensions and duration. Keep the original clip and labels paired, since these checks cannot distinguish two recordings with identical metadata.

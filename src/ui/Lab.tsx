@@ -38,6 +38,7 @@ import { Overlay } from "./Overlay";
 import type { OverlaySettings } from "./Overlay";
 import { Participants } from "./Participants";
 import { PostureControls } from "./PostureControls";
+import { formatTime } from "./time";
 
 const HIDE_TRACKING = {
   participants: [],
@@ -64,13 +65,6 @@ const SOURCE_STATUS: Record<LabState["phase"], string> = {
   ready: "Inference ready",
   error: "Needs attention",
 };
-
-function formatTime(time: number) {
-  const seconds = Math.floor(time);
-  return (
-    Math.floor(seconds / 60) + ":" + (seconds % 60).toString().padStart(2, "0")
-  );
-}
 
 export function Lab() {
   const [state, setState] = useState(initialLabState);
@@ -151,10 +145,10 @@ export function Lab() {
     <>
       <header className="topbar">
         <div className="topbar-inner">
-          <div className="brand">
+          <a className="brand" href="#/">
             <img src="./mark.svg" width="36" height="36" alt="" />
             <span>Seizure Drill</span>
-          </div>
+          </a>
           <div className="privacy">
             <LockKeyhole size={14} aria-hidden="true" /> On-device processing
           </div>
